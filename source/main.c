@@ -66,7 +66,7 @@ static SaveInfo saves[MAX_SAVES];
 static int saveCount = 0;
 static int selected = 0;
 static char msg[128] = "";
-static u32 msgColor = COL_GREEN;
+static u32 msgColor;
 static int needConfirmAddAll = 0;
 static int needConfirmExit = 0;
 static int needRedraw = 1;
@@ -624,6 +624,9 @@ int main(int argc, char **argv) {
         imgBot = C2D_SpriteSheetGetImage(sheet, 1);
         bgOk = 1;
     }
+    /* msgColor nao pode ser inicializado na declaracao (C2D_Color32 nao
+     * e expressao constante): atribui aqui, antes do primeiro uso. */
+    msgColor = COL_GREEN;
     scanSaves(); refreshAllMoney();
     if (saveCount == 0) { setMsg("Nenhum save. Abra Checkpoint e faca backup.", COL_RED); } else { setMsg("V4.3 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
