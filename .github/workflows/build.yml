@@ -13,6 +13,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Garantir citro2d e citro3d
+        run: |
+          set -e
+          # A V4.3 usa citro2d/citro3d (interface com fundo). A imagem
+          # devkitpro/devkitarm ja costuma trazer os dois, mas se algum
+          # deles faltar, instala via dkp-pacman. Se o DEVKITPRO nao
+          # estiver definido, o make vai falhar do mesmo jeito e mostrar
+          # o motivo.
+          if [ -n "$DEVKITPRO" ] && [ ! -f "$DEVKITPRO/libctru/lib/libcitro2d.a" ]; then
+            sudo dkp-pacman -S --noconfirm 3ds-citro2d 3ds-citro3d || dkp-pacman -S --noconfirm 3ds-citro2d 3ds-citro3d
+          fi
+          ls "$DEVKITPRO/libctru/lib/libcitro2d.a" "$DEVKITPRO/libctru/lib/libcitro3d.a" 2>/dev/null || echo "citro2d/citro3d nao encontrados em \$DEVKITPRO/libctru/lib - o make vai mostrar o erro"
+
       - name: Build 3DSX e SMDH
         run: make
 
