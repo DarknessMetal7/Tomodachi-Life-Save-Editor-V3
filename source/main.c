@@ -66,6 +66,8 @@ typedef struct {
 static SaveInfo saves[MAX_SAVES];
 static int saveCount = 0;
 static int selected = 0;
+/* Primeira linha de save visivel na janela de rolagem da tela de cima. */
+static int saveScroll = 0;
 static char msg[128] = "";
 static u32 msgColor;
 static int needConfirmAddAll = 0;
@@ -135,15 +137,31 @@ static void writeLE32(unsigned char *p, u32 v) { p[0]=(unsigned char)(v&0xFF); p
 
 /* Restaura o arquivo a partir do .bak. Retorna 1 se conseguiu, 0 se nao.
  * Usado tanto pelo Y quanto pelo caminho de falha da edicao, para a
- * mensagem "backup restaurado" so aparecer quando ele realmente foi. */
+ * mensagem "backup restaurado" so aparecer quando ele realmente foi.
+ * A copia verifica o retorno do fwrite e do fclose: um .bak truncado
+ * (SD cheio, por exemplo) nao conta como restaurado. */
 static int restoreBackupFile(SaveInfo *s) {
     char bak[MAX_PATH + 16]; snprintf(bak, sizeof(bak), "%s.bak", s->file);
     FILE *in = fopen(bak, "rb"); if (!in) { return 0; }
     FILE *out = fopen(s->file, "wb");
     if (!out) { fclose(in); return 0; }
-    unsigned char tmp[8192]; size_t n = 0;
-    while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) { fwrite(tmp, 1, n, out); }
-    fclose(in); fclose(out); return 1;
+    unsigned char tmp[8192]; size_t n = 0; int ok = 1;
+    while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) {
+        if (fwrite(tmp, 1, n, out) != n) { ok = 0; break; }
+    }
+    if (ferror(in)) { ok = 0; }
+    if (fclose(out) != 0) { ok = 0; }
+    fclose(in);
+    return ok;
+}
+
+/* Arquivos .bak sao backups criados pelo proprio app (ou pelo usuario):
+ * nunca sao o save principal. Sem este filtro, o teste de nome
+ * "savedata" casaria com "savedataArc.bak" e o app editaria o backup
+ * em vez do save. */
+static int endsWithBak(const char *name) {
+    size_t len = strlen(name);
+    return (len >= 4) && (strcmp(name + len - 4, ".bak") == 0);
 }
 
 static int findMainFile(const char *folder, char *outFile, long *outSize) {
@@ -154,6 +172,7 @@ static int findMainFile(const char *folder, char *outFile, long *outSize) {
     char bestLarge[MAX_PATH] = ""; long bestLargeSize = 0;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') { continue; }
+        if (endsWithBak(e->d_name)) { continue; }
         char full[MAX_PATH]; snprintf(full, sizeof(full), "%s/%s", folder, e->d_name);
         struct stat st; if (stat(full, &st) != 0) { continue; }
         if (S_ISDIR(st.st_mode)) { continue; }
@@ -173,6 +192,9 @@ static int addSave(const char *folder, const char *displayName) {
     char mainFile[MAX_PATH]; long sz = 0;
     if (findMainFile(folder, mainFile, &sz) == 0) { return 0; }
     if (sz < 10000) { return 0; }
+    /* O mesmo arquivo pode ser achado por dois caminhos (pasta varrida e
+     * caminho fixo): dedup tambem pelo arquivo, nao so pela pasta. */
+    for (int i = 0; i < saveCount; i++) { if (strcmp(saves[i].file, mainFile) == 0) { return 0; } }
     SaveInfo *s = &saves[saveCount]; memset(s, 0, sizeof(*s));
     snprintf(s->name, sizeof(s->name), "%s", displayName);
     snprintf(s->folder, sizeof(s->folder), "%s", folder);
@@ -194,8 +216,8 @@ static int addSaveFile(const char *path, const char *displayName) {
     s->size = st.st_size; snprintf(s->status, sizeof(s->status), "%s", "OK"); s->moneyOffset = -1; saveCount++; return 1;
 }
 static void scanSaves(void) {
-    saveCount = 0; selected = 0;
-    const char *bases[] = { "sdmc:/3ds/Checkpoint/saves/000400000008C300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C300", "sdmc:/3ds/Checkpoint/saves/000400000008C400 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C400", "sdmc:/3ds/Checkpoint/saves/00040000000EC300 Tomodachi Life", NULL };
+    saveCount = 0; selected = 0; saveScroll = 0;
+    const char *bases[] = { "sdmc:/3ds/Checkpoint/saves/000400000008C300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C300", "sdmc:/3ds/Checkpoint/saves/000400000008C400 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C400", "sdmc:/3ds/Checkpoint/saves/00040000000EC300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/00040000000EC300", NULL };
     for (int b = 0; bases[b] != NULL; b++) {
         DIR *d = opendir(bases[b]); if (!d) { continue; }
         struct dirent *e = NULL;
@@ -223,7 +245,7 @@ static void scanSaves(void) {
         struct dirent *e = NULL;
         while ((e = readdir(d)) != NULL) {
             if (e->d_name[0] == '.') { continue; }
-            if ((strstr(e->d_name, "Tomodachi") == NULL) && (strstr(e->d_name, "008C3") == NULL) && (strstr(e->d_name, "008C4") == NULL)) { continue; }
+            if ((strstr(e->d_name, "Tomodachi") == NULL) && (strstr(e->d_name, "008C3") == NULL) && (strstr(e->d_name, "008C4") == NULL) && (strstr(e->d_name, "EC300") == NULL)) { continue; }
             char g[MAX_PATH]; snprintf(g, sizeof(g), "%s/%s", "sdmc:/3ds/Checkpoint/saves", e->d_name);
             DIR *dg = opendir(g); if (!dg) { continue; }
             struct dirent *eb = NULL;
@@ -277,13 +299,26 @@ static int doBackup(SaveInfo *s) {
     char bak[MAX_PATH + 16]; snprintf(bak, sizeof(bak), "%s.bak", s->file);
     FILE *in = fopen(s->file, "rb"); if (!in) { return 0; }
     FILE *out = fopen(bak, "wb"); if (!out) { fclose(in); return 0; }
-    unsigned char tmp[8192]; size_t n = 0; while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) { fwrite(tmp, 1, n, out); }
-    fclose(in); fclose(out); return 1;
+    unsigned char tmp[8192]; size_t n = 0; int ok = 1;
+    while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) {
+        if (fwrite(tmp, 1, n, out) != n) { ok = 0; break; }
+    }
+    if (ferror(in)) { ok = 0; }
+    if (fclose(out) != 0) { ok = 0; }
+    fclose(in);
+    return ok;
 }
-static int editMoney(SaveInfo *s) {
+/* alreadyBackedUp = 1 quando o chamador ja fez o backup desta operacao
+ * (o doAddAll faz UM unico backup no inicio e repassa a flag, para o
+ * .bak original nao ser sobrescrito no meio do "Adicionar Tudo").
+ * Retornos: 0 ok; 1 dinheiro ja estava no MAX; -2 dinheiro nao achado;
+ * -3 falhou o backup (so quando alreadyBackedUp == 0); -4 nao abriu;
+ * -5 sem memoria; -6 erro ao ler; -7 erro ao escrever; -8 verificacao
+ * falhou, backup restaurado; -9 falhou E nao consegui restaurar. */
+static int editMoney(SaveInfo *s, int alreadyBackedUp) {
     if (s->moneyFound == 0) { return -2; }
     if (s->money == (u32)MONEY_MAX_CENTS) { return 1; }
-    if (doBackup(s) == 0) { return -3; }
+    if (alreadyBackedUp == 0) { if (doBackup(s) == 0) { return -3; } }
     FILE *f = fopen(s->file, "r+b"); if (!f) { return -4; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     unsigned char *buf = (unsigned char*)malloc((size_t)sz); if (!buf) { fclose(f); return -5; }
@@ -315,7 +350,15 @@ static int fillRange(unsigned char *data, long size, long start, long end, unsig
     }
     return changed;
 }
-/* Retornos: 0 ok; -1 nao e savedataArc.txt; -2 falhou o backup (nao editei);
+static long countValueInRange(unsigned char *data, long size, long start, long end, unsigned char val) {
+    if (start < 0) { start = 0; }
+    if (end >= size) { end = size - 1; }
+    long n = 0;
+    for (long i = start; i <= end; i++) { if (data[i] == val) { n++; } }
+    return n;
+}
+/* Retornos: 0 ok; 1 nada a preencher (ja estava tudo no maximo);
+ * -1 nao e savedataArc.txt; -2 falhou o backup (nao editei);
  * -3 arquivo pequeno/demais, nao abriu ou nao leu; -4 verificacao falhou,
  * backup restaurado; -5 verificacao falhou e nao consegui restaurar. */
 static int addAllForSave(SaveInfo *s) {
@@ -326,30 +369,51 @@ static int addAllForSave(SaveInfo *s) {
     if (sz <= (long)(ADDALL_MONEY_OFFSET + 4)) { fclose(f); return -3; }
     unsigned char *data = (unsigned char*)malloc((size_t)sz); if (!data) { fclose(f); return -3; }
     if (fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
-    /* Dinheiro maximo no offset fixo da V2, e o valor em 0x1C da V2. */
+    /* Dinheiro maximo no offset fixo da V2.
+     * A escrita que a V2 fazia em 0x1C (4 bytes 0x7F 0x96 0x98 0x00 =
+     * 9.999.999) foi REMOVIDA na revisao da V4.3: nenhum material
+     * consultado (GBAtemp/Brion, guias de save) confirma o que e o campo
+     * em 0x1C, e 0x1C fica DENTRO da faixa de itens (0x00-0x2F), onde
+     * valores acima de 0x63 fazem o jogo considerar o save corrompido
+     * (o 0x7F ja passaria disso). O valor 9.999.999 e o teto de ouro do
+     * jogo novo de Switch ("Living the Dream"), nao do Tomodachi de 3DS,
+     * cujo dinheiro maximo e 99.999.999 cents no offset 0x1E4BB8. */
     data[ADDALL_MONEY_OFFSET] = 0xFF; data[ADDALL_MONEY_OFFSET + 1] = 0xE0;
     data[ADDALL_MONEY_OFFSET + 2] = 0xF5; data[ADDALL_MONEY_OFFSET + 3] = 0x05;
-    data[0x1C] = 0x7F; data[0x1D] = 0x96; data[0x1E] = 0x98; data[0x1F] = 0x00;
     /* Faixas da V2 (pesquisa GBAtemp/Brion, citada no codigo da V2). */
-    fillRange(data, sz, 0x30, 0xE27, 0x63);   /* Roupas / Conjuntos / Acessorios = 99 */
-    fillRange(data, sz, 0x17F0, 0x18D6, 0x63); /* Comidas = 99 */
-    fillRange(data, sz, 0x1A14, 0x1A44, 0x63); /* Comidas Especiais = 99 */
-    fillRange(data, sz, 0x1760, 0x17E0, 0x55); /* Interiores = 85 */
-    fillRange(data, sz, 0x18F0, 0x19A7, 0x55); /* Tesouros / Presentes = 85 */
-    fillRange(data, sz, 0x00, 0x2F, 0x63);     /* Itens = 99 */
+    int changed = 0;
+    changed += fillRange(data, sz, 0x30, 0xE27, 0x63);   /* Roupas / Conjuntos / Acessorios = 99 */
+    changed += fillRange(data, sz, 0x17F0, 0x18D6, 0x63); /* Comidas = 99 */
+    changed += fillRange(data, sz, 0x1A14, 0x1A44, 0x63); /* Comidas Especiais = 99 */
+    changed += fillRange(data, sz, 0x1760, 0x17E0, 0x55); /* Interiores = 85 */
+    changed += fillRange(data, sz, 0x18F0, 0x19A7, 0x55); /* Tesouros / Presentes = 85 */
+    changed += fillRange(data, sz, 0x00, 0x2F, 0x63);     /* Itens = 99 */
     fseek(f, 0, SEEK_SET);
     if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
     fclose(f); free(data);
-    /* Verificacao (a V2 nao verificava nada): reler o dinheiro no offset
-     * fixo; se nao estiver no maximo, restaurar o .bak de verdade. */
+    /* Verificacao: reler o dinheiro no offset fixo E conferir as faixas
+     * de itens (0x63 nas faixas de 99, 0x55 nas de 85). Antes so o
+     * dinheiro era conferido. Se nada foi preenchido (changed == 0), a
+     * verificacao passa do mesmo jeito: nao havia nada para adicionar. */
     FILE *vf = fopen(s->file, "rb"); if (!vf) { return -5; }
-    unsigned char chk[4] = {0, 0, 0, 0};
+    unsigned char *chk = (unsigned char*)malloc((size_t)sz); if (!chk) { fclose(vf); return -5; }
     int ok = 0;
-    if (fseek(vf, (long)ADDALL_MONEY_OFFSET, SEEK_SET) == 0 && fread(chk, 1, 4, vf) == 4) {
-        ok = (chk[0] == 0xFF && chk[1] == 0xE0 && chk[2] == 0xF5 && chk[3] == 0x05);
+    if (fread(chk, 1, (size_t)sz, vf) == (size_t)sz) {
+        ok = (chk[ADDALL_MONEY_OFFSET] == 0xFF && chk[ADDALL_MONEY_OFFSET + 1] == 0xE0 &&
+              chk[ADDALL_MONEY_OFFSET + 2] == 0xF5 && chk[ADDALL_MONEY_OFFSET + 3] == 0x05);
+        if (ok != 0) {
+            long got = 0;
+            got += countValueInRange(chk, sz, 0x30, 0xE27, 0x63);
+            got += countValueInRange(chk, sz, 0x17F0, 0x18D6, 0x63);
+            got += countValueInRange(chk, sz, 0x1A14, 0x1A44, 0x63);
+            got += countValueInRange(chk, sz, 0x1760, 0x17E0, 0x55);
+            got += countValueInRange(chk, sz, 0x18F0, 0x19A7, 0x55);
+            got += countValueInRange(chk, sz, 0x00, 0x2F, 0x63);
+            ok = (changed == 0) || (got > 0);
+        }
     }
-    fclose(vf);
-    if (ok) { readMoneyFor(s); return 0; }
+    free(chk); fclose(vf);
+    if (ok) { readMoneyFor(s); return (changed == 0) ? 1 : 0; }
     if (restoreBackupFile(s)) { readMoneyFor(s); return -4; }
     return -5;
 }
@@ -362,9 +426,15 @@ static int addAllForSave(SaveInfo *s) {
  * ser um valor plausivel, e as faixas de itens tem que ser, em boa
  * parte, bytes 0xFD/0x00 (num arquivo de formato diferente esses
  * offsets teriam dados aleatorios, e 0xFD/0x00 seriam rarissimos:
- * ~0,8% ao acaso, contra 10% exigidos aqui). Se o teste falhar, NADA
+ * ~0,8% ao acaso, contra 5% exigidos aqui). Se o teste falhar, NADA
  * e escrito. Mesmo assim, nao ha garantia de 100%: teste primeiro num
- * save descartavel, com backup do Checkpoint. */
+ * save descartavel, com backup do Checkpoint.
+ * O limite de 5% (antes 10%) e um meio-termo: dados aleatorios tem
+ * ~0,8% de bytes 0xFD/0x00, entao 5% ainda da ~6x de margem contra um
+ * arquivo de formato errado, mas um save quase completo (95% dos itens
+ * ja obtidos) ainda passa. Um save 100% completo pode recusar — nesse
+ * caso nao ha nada para adicionar mesmo, e a recusa e segura (o app
+ * avisa em vez de escrever). */
 static int layoutLooksLikeSavedataArc(unsigned char *data, long size) {
     if (size <= (long)(ADDALL_MONEY_OFFSET + 4)) { return 0; }
     u32 v = readLE32(data + ADDALL_MONEY_OFFSET);
@@ -378,24 +448,19 @@ static int layoutLooksLikeSavedataArc(unsigned char *data, long size) {
         }
     }
     if (total == 0) { return 0; }
-    return (good >= 100) && (good * 10 >= total);
-}
-static long countValueInRange(unsigned char *data, long size, long start, long end, unsigned char val) {
-    if (start < 0) { start = 0; }
-    if (end >= size) { end = size - 1; }
-    long n = 0;
-    for (long i = start; i <= end; i++) { if (data[i] == val) { n++; } }
-    return n;
+    return (good >= 50) && (good * 20 >= total);
 }
 /* Aplica so as faixas de itens da V2 (roupas/conjuntos/acessorios,
  * comidas, comidas especiais, interiores, tesouros/presentes, itens) num
  * save que nao e savedataArc. O dinheiro ja foi tratado antes por
- * editMoney. Retornos: 0 ok; -10 layout nao confere (nao editei nada);
- * -2 falhou o backup (nao editei); -3 nao abriu/nao leu (nao editei);
- * -11 verificacao falhou, backup restaurado; -12 verificacao falhou e
- * nao consegui restaurar. */
-static int addItemsGeneric(SaveInfo *s) {
-    if (doBackup(s) == 0) { return -2; }
+ * editMoney. Retornos: 0 ok; 1 nada a preencher (ja estava tudo no
+ * maximo); -10 layout nao confere (nao editei nada);
+ * -2 falhou o backup (nao editei, so quando alreadyBackedUp == 0);
+ * -3 nao abriu/nao leu (nao editei); -11 verificacao falhou, backup
+ * restaurado; -12 verificacao falhou e nao consegui restaurar.
+ * alreadyBackedUp = 1 quando o chamador (doAddAll) ja fez o backup. */
+static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
+    if (alreadyBackedUp == 0) { if (doBackup(s) == 0) { return -2; } }
     FILE *f = fopen(s->file, "r+b"); if (!f) { return -3; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     if (sz <= (long)(ADDALL_MONEY_OFFSET + 4)) { fclose(f); return -3; }
@@ -429,7 +494,7 @@ static int addItemsGeneric(SaveInfo *s) {
         ok = (changed == 0) || (got > 0);
     }
     free(chk); fclose(vf);
-    if (ok) { readMoneyFor(s); return 0; }
+    if (ok) { readMoneyFor(s); return (changed == 0) ? 1 : 0; }
     if (restoreBackupFile(s)) { readMoneyFor(s); return -11; }
     return -12;
 }
@@ -437,16 +502,23 @@ static int addItemsGeneric(SaveInfo *s) {
  * savedataArc.txt: usa os offsets fixos da V2 (addAllForSave, como na
  * V4.2). Outro save do Checkpoint: dinheiro pela busca (editMoney) e
  * itens pelos offsets da V2 com verificacao de layout
- * (addItemsGeneric). Retornos: 0 tudo ok; 1 dinheiro ja estava no MAX
- * e itens ok; 2 dinheiro ok, itens nao aplicados (layout nao confere);
- * -2 dinheiro nao achado; -3 falha no backup; -4 arquivo travado ou
- * invalido; -8 verificacao falhou, backup restaurado; -9 falhou e NAO
- * restaurou o .bak; -11 itens falharam, backup restaurado; -12 itens
- * falharam e NAO restaurou o .bak. */
+ * (addItemsGeneric). O backup e feito UMA UNICA VEZ no inicio deste
+ * caminho (as duas funcoes recebem alreadyBackedUp=1 e nao fazem backup
+ * proprio): antes, cada uma fazia o seu, e o segundo backup
+ * sobrescrevia o .bak original com o arquivo ja editado. Retornos:
+ * 0 tudo ok; 1 dinheiro ja estava no MAX e itens ok; 2 dinheiro ok,
+ * itens nao aplicados (layout nao confere); 3 nada a preencher (ja
+ * estava tudo no maximo); -2 dinheiro nao achado; -3 falha no backup;
+ * -4 arquivo travado ou invalido; -8 verificacao falhou, backup
+ * restaurado; -9 falhou e NAO restaurou o .bak; -11 itens falharam,
+ * backup restaurado; -12 itens falharam e NAO restaurou o .bak;
+ * -13 sem memoria ao editar o dinheiro; -14 erro ao ler o save
+ * (dinheiro); -15 erro ao escrever o save (dinheiro). */
 static int doAddAll(SaveInfo *s) {
     if (strstr(s->file, "savedataArc") != NULL) {
         int r = addAllForSave(s);
         if (r == 0) { return 0; }
+        if (r == 1) { return 3; }
         if (r == -1) { return -1; }
         if (r == -2) { return -3; }
         if (r == -3) { return -4; }
@@ -454,16 +526,22 @@ static int doAddAll(SaveInfo *s) {
         if (r == -5) { return -9; }
         return -4;
     }
-    int r = editMoney(s);
+    if (doBackup(s) == 0) { return -3; }
+    int r = editMoney(s, 1);
     if ((r != 0) && (r != 1)) {
         if (r == -2) { return -2; }
         if (r == -3) { return -3; }
+        if (r == -4) { return -4; }
+        if (r == -5) { return -13; }
+        if (r == -6) { return -14; }
+        if (r == -7) { return -15; }
         if (r == -8) { return -8; }
         if (r == -9) { return -9; }
         return -4;
     }
-    int ri = addItemsGeneric(s);
+    int ri = addItemsGeneric(s, 1);
     if (ri == 0) { return (r == 1) ? 1 : 0; }
+    if (ri == 1) { return (r == 1) ? 3 : 0; }
     if (ri == -10) { return 2; }
     if (ri == -2) { return -3; }
     if (ri == -3) { return -4; }
@@ -501,8 +579,28 @@ static void buildTopLines(void) {
         addLine(topLines, &topLineCount, COL_BLUE, "3. Aperte X pra atualizar");
         addLine(topLines, &topLineCount, COL_GRAY, "Procurado em: 3ds/Checkpoint/saves/...");
     } else {
-        addLine(topLines, &topLineCount, COL_BLUE, "Saves:");
-        for (int i = 0; i < saveCount; i++) {
+        /* Janela de rolagem: as linhas 0..7 sao instrucoes + "Saves:",
+         * e as linhas de save comecam no indice 8. Com UI_TOP_Y=64 e
+         * passo 15, a base da linha i e 77+15*i; na tela de 240 px cabem
+         * as linhas ate o indice 10 (base 227). Ou seja, cabem 3 saves
+         * (indices 8, 9 e 10); o 4o. ficaria com a base em 242, fora da
+         * tela. O selected fica sempre visivel e o cabecalho mostra a
+         * posicao (n/total) e as setas ^/v quando ha saves fora da
+         * janela. (ASCII ^/v de proposito: a interface usa so ASCII.) */
+        if (saveScroll > selected) { saveScroll = selected; }
+        if (saveScroll + 3 <= selected) { saveScroll = selected - 2; }
+        if (saveScroll < 0) { saveScroll = 0; }
+        int maxScroll = (saveCount > 3) ? (saveCount - 3) : 0;
+        if (saveScroll > maxScroll) { saveScroll = maxScroll; }
+        char hdr[64];
+        if (saveCount > 3) {
+            snprintf(hdr, sizeof(hdr), "Saves: %d/%d%s%s", selected + 1, saveCount,
+                     (saveScroll > 0) ? " ^" : "", (saveScroll + 3 < saveCount) ? " v" : "");
+        } else {
+            snprintf(hdr, sizeof(hdr), "Saves:");
+        }
+        addLine(topLines, &topLineCount, COL_BLUE, "%s", hdr);
+        for (int i = saveScroll; i < saveCount && i < saveScroll + 3; i++) {
             SaveInfo *s = &saves[i]; char nameT[44]; truncLine(nameT, s->name, 40);
             char mark = ' '; if (i == selected) { mark = '>'; }
             addLine(topLines, &topLineCount, (i == selected) ? COL_YELLOW : COL_CLOUD, "%c [%d] %s", (int)mark, i + 1, nameT);
@@ -533,7 +631,7 @@ static void buildBotLines(void) {
             addLine(botLines, &botLineCount, COL_RED, "Dinheiro: nao achado");
             addLine(botLines, &botLineCount, COL_RED, "Status: %s", s->status);
         }
-        char fileT[40]; truncLine(fileT, s->file, 36);
+        char fileT[40]; truncLine(fileT, s->file, 30);
         addLine(botLines, &botLineCount, COL_GRAY, "Arq: %s", fileT);
     }
     addLine(botLines, &botLineCount, COL_GRAY, "--------------------------------------");
@@ -598,17 +696,21 @@ static void pressAddAll(void) {
     SaveInfo *s = &saves[selected];
     setMsg("Adicionando tudo, aguarde...", COL_SUN); drawUI();
     int r = doAddAll(s);
-    if (r == 0) { setMsg("OK! Tudo adicionado! Restaure no Checkpoint.", COL_LEAF); }
-    else if (r == 1) { setMsg("Dinheiro ja no MAX! Itens adicionados!", COL_LEAF); }
-    else if (r == 2) { setMsg("Dinheiro no MAX! Itens nao aplicados aqui.", COL_SUN); }
+    if (r == 0) { setMsg("OK! Tudo adicionado!\nRestaure no Checkpoint.", COL_LEAF); }
+    else if (r == 1) { setMsg("Dinheiro ja no MAX!\nItens adicionados!", COL_LEAF); }
+    else if (r == 2) { setMsg("Dinheiro no MAX!\nItens nao aplicados aqui.", COL_SUN); }
+    else if (r == 3) { setMsg("Ja estava tudo no maximo!", COL_LEAF); }
     else if (r == -1) { setMsg("So funciona em savedataArc.txt.", COL_RED); }
     else if (r == -2) { setMsg("Dinheiro nao achado nesse save.", COL_RED); }
     else if (r == -3) { setMsg("Falha no backup. Nao editei.", COL_RED); }
     else if (r == -4) { setMsg("Arquivo travado. Feche o jogo.", COL_RED); }
-    else if (r == -8) { setMsg("Verificacao falhou. Backup restaurado.", COL_RED); }
+    else if (r == -8) { setMsg("Verificacao falhou!\nBackup restaurado.", COL_RED); }
     else if (r == -9) { setMsg("Falhou e NAO restaurei o .bak!", COL_RED); }
     else if (r == -11) { setMsg("Itens falharam. Backup restaurado.", COL_RED); }
     else if (r == -12) { setMsg("Itens falharam e NAO restaurei o .bak!", COL_RED); }
+    else if (r == -13) { setMsg("Sem memoria pra editar.", COL_RED); }
+    else if (r == -14) { setMsg("Erro ao ler o save.", COL_RED); }
+    else if (r == -15) { setMsg("Erro ao escrever no save.", COL_RED); }
     else { setMsg("Erro em Adicionar Tudo. Veja .bak", COL_RED); }
 }
 int main(int argc, char **argv) {
@@ -634,7 +736,7 @@ int main(int argc, char **argv) {
      * e expressao constante): atribui aqui, antes do primeiro uso. */
     msgColor = COL_GREEN;
     scanSaves(); refreshAllMoney();
-    if (saveCount == 0) { setMsg("Nenhum save. Abra Checkpoint e faca backup.", COL_RED); } else { setMsg("V4.3 pronta. Escolha um save.", COL_LEAF); }
+    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.3 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
     while (aptMainLoop()) {
         hidScanInput(); u32 kDown = hidKeysDown(); int acted = 0;
