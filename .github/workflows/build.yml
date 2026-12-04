@@ -29,26 +29,41 @@ jobs:
       - name: Build 3DSX e SMDH
         run: make
 
+      - name: Cache bannertool e makerom
+        uses: actions/cache@v4
+        id: cache-tools
+        with:
+          path: tools
+          # A chave muda se o workflow mudar, ai as ferramentas sao
+          # baixadas/compiladas de novo. Sem cache (primeira execucao
+          # ou cache expirado), o passo seguinte instala tudo.
+          key: 3ds-tools-bannertool-1.2.2-projectctr-${{ hashFiles('.github/workflows/build.yml') }}
+
       - name: Instalar bannertool e makerom
+        if: steps.cache-tools.outputs.cache-hit != 'true'
         run: |
           set -e
+          mkdir -p tools
           curl -fL https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip -o /tmp/bannertool.zip
           python3 -m zipfile -e /tmp/bannertool.zip /tmp/bannertool
-          cp /tmp/bannertool/linux-x86_64/bannertool /usr/local/bin/bannertool
-          chmod +x /usr/local/bin/bannertool
-          test -x /usr/local/bin/bannertool
+          cp /tmp/bannertool/linux-x86_64/bannertool tools/bannertool
+          chmod +x tools/bannertool
           rm -rf /tmp/Project_CTR
           git clone --recursive https://github.com/3DSGuy/Project_CTR.git /tmp/Project_CTR
           make -C /tmp/Project_CTR/makerom deps -j2
           make -C /tmp/Project_CTR/makerom program -j2
-          cp /tmp/Project_CTR/makerom/bin/makerom /usr/local/bin/makerom
-          chmod +x /usr/local/bin/makerom
-          test -x /usr/local/bin/makerom
-          ls -l /usr/local/bin/bannertool /usr/local/bin/makerom
+          cp /tmp/Project_CTR/makerom/bin/makerom tools/makerom
+          chmod +x tools/makerom
+          test -x tools/bannertool
+          test -x tools/makerom
+          ls -l tools/bannertool tools/makerom
 
       - name: Build CIA
         run: |
           set -e
+          export PATH="$PWD/tools:$PATH"
+          test -x tools/bannertool
+          test -x tools/makerom
           ls -l
           test -f TomodachiReal.rsf
           BANNER=$(find . -maxdepth 2 -name "banner.png" | head -n 1)
