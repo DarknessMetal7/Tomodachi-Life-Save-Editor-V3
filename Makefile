@@ -65,7 +65,12 @@ endif
 export OFILES_SOURCES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
 export OFILES_BIN := $(addsuffix .o,$(BINFILES)) $(addsuffix .o,$(T3XFILES))
 export OFILES := $(OFILES_BIN) $(OFILES_SOURCES)
-export HFILES := $(addsuffix .h,$(subst .,_,$(BINFILES))) $(GFXFILES:.t3s=.h)
+export HFILES := $(addsuffix .h,$(subst .,_,$(BINFILES))) $(GFXFILES:.t3s=.h) $(T3XFILES:.t3x=_t3x.h)
+# ^ o ultimo termo e a header gerada pelo bin2o (build/sprites_t3x.h),
+# incluida por source/main.c: sem ela em HFILES, o make poderia tentar
+# compilar main.c antes de gerar a header (o template padrao so lista
+# a header do tex3ds, sprites.h, porque os projetos dele nao incluem
+# a header do bin2o).
 
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
