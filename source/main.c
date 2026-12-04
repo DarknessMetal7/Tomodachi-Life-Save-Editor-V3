@@ -6,6 +6,7 @@
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #include <3ds.h>
 #include <citro2d.h>
+#include "sprites_t3x.h" /* Gerada pelo bin2o no build (ver comentario abaixo). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,14 +76,19 @@ static int needRedraw = 1;
 /* Fundo: top.png (400x240) na tela de cima, bottom.png (320x240) na de
  * baixo. As imagens vao EMBUTIDAS no .3dsx/.cia: o tex3ds converte
  * gfx/sprites.t3s em sprites.t3x durante o build e o bin2o embute o
- * .t3x no executavel (simbolos sprites_t3x / sprites_t3x_size, que sao
- * declarados aqui com extern para nao depender do header gerado nem
- * da ordem em que o make gera os arquivos). Ordem no .t3s: 0 = top.png,
- * 1 = bottom.png. Se o carregamento falhar (nao deveria, pois os dados
- * estao embutidos), o app desenha um fundo de cor solida e continua
- * funcionando igual. Nada precisa ser copiado para o SD. */
-extern const u8 sprites_t3x[];
-extern const u32 sprites_t3x_size;
+ * .t3x no executavel. O bin2o gera a header build/sprites_t3x.h, que
+ * declara o array (extern const uint8_t sprites_t3x[]) e o tamanho
+ * (static const size_t sprites_t3x_size). O .o NAO define um simbolo
+ * sprites_t3x_size: quando o bin2o gera a header (opcao -H), o tamanho
+ * vai SÓ na header como static const, e o .o so define sprites_t3x e
+ * sprites_t3x_end. Por isso NAO se pode declarar
+ * "extern const u32 sprites_t3x_size;" — foi o erro do build #6
+ * (undefined reference to 'sprites_t3x_size'). O jeito canonico e
+ * incluir a header gerada (sprites_t3x.h), como feito no topo deste
+ * arquivo. Ordem no .t3s: 0 = top.png, 1 = bottom.png. Se o
+ * carregamento falhar (nao deveria, pois os dados estao embutidos), o
+ * app desenha um fundo de cor solida e continua funcionando igual.
+ * Nada precisa ser copiado para o SD. */
 static C3D_RenderTarget *topTarget = NULL;
 static C3D_RenderTarget *botTarget = NULL;
 static C2D_SpriteSheet sheet = NULL;
