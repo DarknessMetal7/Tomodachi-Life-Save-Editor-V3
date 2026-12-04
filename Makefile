@@ -13,6 +13,10 @@ TARGET := TomodachiLifeSaveEditor
 BUILD := build
 SOURCES := source
 DATA := data
+GRAPHICS := gfx
+GFXBUILD := $(BUILD)
+# GFXBUILD = $(BUILD): as imagens convertidas (.t3x) vao para a pasta de
+# build e sao embutidas no executavel como dados (bin2o), sem romfs.
 INCLUDES := include
 
 APP_TITLE := Tomodachi Life Save Editor
@@ -33,7 +37,7 @@ ASFLAGS := -g $(ARCH)
 
 LDFLAGS = -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS := -lctru -lm
+LIBS := -lcitro2d -lcitro3d -lctru -lm
 
 #[STRIPPED 81 bytes]
 LIBDIRS := $(PORTLIBS) $(CTRULIB)
@@ -42,13 +46,15 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #[STRIPPED 81 bytes]
 export OUTPUT := $(CURDIR)/$(TARGET)
 export TOPDIR := $(CURDIR)
-export VPATH := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(foreach dir,$(DATA),$(CURDIR)/$(dir))
+export VPATH := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(foreach dir,$(DATA),$(CURDIR)/$(dir)) $(foreach dir,$(GRAPHICS),$(CURDIR)/$(dir))
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
 CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+GFXFILES := $(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.t3s)))
+T3XFILES := $(GFXFILES:.t3s=.t3x)
 
 ifeq ($(strip $(CPPFILES)),)
 export LD := $(CC)
@@ -57,9 +63,9 @@ export LD := $(CXX)
 endif
 
 export OFILES_SOURCES := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
-export OFILES_BIN := $(addsuffix .o,$(BINFILES))
+export OFILES_BIN := $(addsuffix .o,$(BINFILES)) $(addsuffix .o,$(T3XFILES))
 export OFILES := $(OFILES_BIN) $(OFILES_SOURCES)
-export HFILES := $(addsuffix .h,$(subst .,_,$(BINFILES)))
+export HFILES := $(addsuffix .h,$(subst .,_,$(BINFILES))) $(GFXFILES:.t3s=.h)
 
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
 export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
@@ -104,6 +110,13 @@ $(OUTPUT).elf : $(OFILES)
 %.bin.o %_bin.h : %.bin
 	@echo $(notdir $<)
 	@$(bin2o)
+.PRECIOUS: %.t3x
+%.t3x.o %_t3x.h : %.t3x
+	@echo $(notdir $<)
+	@$(bin2o)
+%.t3x %.h : %.t3s
+	@echo $(notdir $<)
+	@tex3ds -i $< -H $*.h -o $*.t3x
 -include $(DEPSDIR)/*.d
 #[STRIPPED 87 bytes]
 endif
