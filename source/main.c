@@ -5,36 +5,41 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #include <3ds.h>
+#include <citro2d.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 /* Paleta Tomodachi Life (tema V4.2 = V1 corrigida + V2).
- * O console do 3DS so aceita as cores ANSI basicas, entao o tema usa
- * os equivalentes mais proximos: azul-ceu (ciano), rosa (magenta),
- * amarelo-sol (amarelo), verde-folha (verde) e branco-nuvem (branco).
- * Contraste mantido: texto claro sobre fundo escuro do console.
- * O tema visual da V2 sao as imagens top.png (400x240) e bottom.png
- * (320x240) e o icon.png/banner.png da V2; o codigo da V2 nao as
- * carregava na tela (so texto), entao elas vao no pacote como tema
- * e o app continua com a interface de texto nesta versao. Carregar
- * as imagens na tela exigiria citro2d e teste no 3DS: pendente. */
-#define COL_RESET  "\x1b[0m"
-#define COL_RED    "\x1b[31;1m"
-#define COL_GREEN  "\x1b[32;1m"
-#define COL_YELLOW "\x1b[33;1m"
-#define COL_MAGENTA "\x1b[35;1m"
-#define COL_CYAN   "\x1b[36;1m"
-#define COL_WHITE  "\x1b[37;1m"
-#define COL_GRAY   "\x1b[90m"
-#define COL_SKY    COL_CYAN
-#define COL_PINK   COL_MAGENTA
-#define COL_SUN    COL_YELLOW
-#define COL_LEAF   COL_GREEN
-#define COL_CLOUD  COL_WHITE
+ * Na V4.3 a interface deixou de ser texto de console e passou a ser
+ * desenhada com citro2d sobre as imagens de fundo de praia: top.png na
+ * tela de cima e bottom.png (praia, sem circulo e sem texto) na tela de
+ * baixo. O texto vai sobre um painel escuro semitransparente, por isso
+ * as cores do tema sao vivas (claras) de novo, como na V4.2.
+ * Cores por funcao (pedido do usuario): instrucoes da tela de cima em
+ * AZUL, save selecionado em AMARELO, confirmacoes em VERDE,
+ * cancelamentos em VERMELHO. O console de texto da libctru nao serve
+ * aqui: cada caractere dele pinta o fundo da celula de preto opaco, o
+ * que apagaria as imagens (ver consoleDrawChar/consoleCls em
+ * libctru/source/console.c). */
+#define COL_RED     C2D_Color32(255, 90, 90, 255)
+#define COL_GREEN   C2D_Color32(80, 255, 120, 255)
+#define COL_YELLOW  C2D_Color32(255, 220, 0, 255)
+#define COL_MAGENTA C2D_Color32(255, 120, 220, 255)
+#define COL_CYAN    C2D_Color32(80, 180, 255, 255)
+#define COL_WHITE   C2D_Color32(255, 255, 255, 255)
+#define COL_GRAY    C2D_Color32(190, 190, 190, 255)
+#define COL_SKY     COL_CYAN
+#define COL_PINK    COL_MAGENTA
+#define COL_SUN     COL_YELLOW
+#define COL_LEAF    COL_GREEN
+#define COL_CLOUD   COL_WHITE
+#define COL_BLUE    COL_CYAN
+#define COL_PANEL   C2D_Color32(0, 0, 0, 140)
 #define MAX_SAVES 20
 #define MAX_PATH 512
 #define MONEY_MAX_CENTS 99999999
@@ -61,17 +66,59 @@ static SaveInfo saves[MAX_SAVES];
 static int saveCount = 0;
 static int selected = 0;
 static char msg[128] = "";
-static char msgColor[16] = "\x1b[32;1m";
-static int needConfirm = 0;
+static u32 msgColor = COL_GREEN;
 static int needConfirmAddAll = 0;
+static int needConfirmExit = 0;
 static int needRedraw = 1;
-static PrintConsole *topConsole = NULL;
-static PrintConsole *botConsole = NULL;
 
-static void setMsg(const char *m, const char *color) {
+/* --- Interface grafica V4.3 (citro2d) --- */
+/* Fundo: top.png (400x240) na tela de cima, bottom.png (320x240) na de
+ * baixo. As imagens vao EMBUTIDAS no .3dsx/.cia: o tex3ds converte
+ * gfx/sprites.t3s em sprites.t3x durante o build e o bin2o embute o
+ * .t3x no executavel (simbolos sprites_t3x / sprites_t3x_size, que sao
+ * declarados aqui com extern para nao depender do header gerado nem
+ * da ordem em que o make gera os arquivos). Ordem no .t3s: 0 = top.png,
+ * 1 = bottom.png. Se o carregamento falhar (nao deveria, pois os dados
+ * estao embutidos), o app desenha um fundo de cor solida e continua
+ * funcionando igual. Nada precisa ser copiado para o SD. */
+extern const u8 sprites_t3x[];
+extern const u32 sprites_t3x_size;
+static C3D_RenderTarget *topTarget = NULL;
+static C3D_RenderTarget *botTarget = NULL;
+static C2D_SpriteSheet sheet = NULL;
+static C2D_Image imgTop;
+static C2D_Image imgBot;
+static int bgOk = 0;
+static C2D_TextBuf textBuf = NULL;
+
+/* Texto da interface: montado em linhas (texto + cor) e desenhado com
+ * C2D_DrawText, escala 0.5 (letras de ~15 px), sobre um painel escuro
+ * semitransparente. Na tela de cima o titulo do app vem como texto (o
+ * titulo da imagem fica atras, acima do painel). */
+#define UI_MAX_LINES 96
+#define UI_MAX_LEN 64
+#define UI_TOP_Y 64
+#define UI_TOP_STEP 15
+#define UI_BOT_Y 10
+#define UI_BOT_STEP 16
+typedef struct { char text[UI_MAX_LEN]; u32 color; } UiLine;
+static UiLine topLines[UI_MAX_LINES];
+static int topLineCount = 0;
+static UiLine botLines[UI_MAX_LINES];
+static int botLineCount = 0;
+
+static void setMsg(const char *m, u32 color) {
     snprintf(msg, sizeof(msg), "%s", m);
-    snprintf(msgColor, sizeof(msgColor), "%s", color);
+    msgColor = color;
     needRedraw = 1;
+}
+static void addLine(UiLine *lines, int *count, u32 color, const char *fmt, ...) {
+    if (*count >= UI_MAX_LINES) { return; }
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(lines[*count].text, UI_MAX_LEN, fmt, ap);
+    va_end(ap);
+    lines[*count].color = color;
+    (*count)++;
 }
 static void truncLine(char *dst, const char *src, int max) {
     if ((int)strlen(src) <= max) { strcpy(dst, src); return; }
@@ -249,12 +296,18 @@ static int editMoney(SaveInfo *s) {
     return -9;
 }
 /* --- "Adicionar Tudo" da V2, com as correcoes da revisao da V2 --- */
-static void fillRange(unsigned char *data, long size, long start, long end, unsigned char val) {
+/* Preenche a faixa [start, end] com val, mas so nos bytes que sao 0xFD
+ * (item nao obtido) ou 0x00 (vazio). Retorna quantos bytes foram
+ * alterados. Essa regra e o que torna a escrita conservadora: ela nunca
+ * sobrescreve um dado que ja tenha outro valor. */
+static int fillRange(unsigned char *data, long size, long start, long end, unsigned char val) {
     if (start < 0) { start = 0; }
     if (end >= size) { end = size - 1; }
+    int changed = 0;
     for (long i = start; i <= end; i++) {
-        if (data[i] == 0xFD || data[i] == 0x00) { data[i] = val; }
+        if (data[i] == 0xFD || data[i] == 0x00) { data[i] = val; changed++; }
     }
+    return changed;
 }
 /* Retornos: 0 ok; -1 nao e savedataArc.txt; -2 falhou o backup (nao editei);
  * -3 arquivo pequeno/demais, nao abriu ou nao leu; -4 verificacao falhou,
@@ -294,118 +347,328 @@ static int addAllForSave(SaveInfo *s) {
     if (restoreBackupFile(s)) { readMoneyFor(s); return -4; }
     return -5;
 }
-static void drawUI(void) {
-    if (topConsole) { consoleSelect(topConsole); }
-    printf("%s", "\x1b[2J"); printf("%s", COL_SKY); printf("%s", "Tomodachi Life - Save Editor V4.2\n");
-    printf("%s", COL_PINK); printf("%s", "por Darkness Metal\n");
-    printf("%s", COL_GRAY); printf("%s", "----------------------------------------\n");
+/* --- "Adicionar Tudo" em saves do Checkpoint que NAO sao savedataArc --- */
+/* As faixas e o offset fixo da V2 foram feitos para o savedataArc.txt.
+ * Num save do Checkpoint com outro nome, o layout PODE ser o mesmo (o
+ * arquivo principal do save tem o mesmo formato), mas nao ha garantia.
+ * Por isso, antes de escrever qualquer coisa, este teste verifica se o
+ * arquivo "parece" um savedataArc: o dinheiro no offset fixo tem que
+ * ser um valor plausivel, e as faixas de itens tem que ser, em boa
+ * parte, bytes 0xFD/0x00 (num arquivo de formato diferente esses
+ * offsets teriam dados aleatorios, e 0xFD/0x00 seriam rarissimos:
+ * ~0,8% ao acaso, contra 10% exigidos aqui). Se o teste falhar, NADA
+ * e escrito. Mesmo assim, nao ha garantia de 100%: teste primeiro num
+ * save descartavel, com backup do Checkpoint. */
+static int layoutLooksLikeSavedataArc(unsigned char *data, long size) {
+    if (size <= (long)(ADDALL_MONEY_OFFSET + 4)) { return 0; }
+    u32 v = readLE32(data + ADDALL_MONEY_OFFSET);
+    if ((v == 0) || (v > (u32)MONEY_MAX_CENTS)) { return 0; }
+    static const long ranges[][2] = { {0x30, 0xE27}, {0x17F0, 0x18D6}, {0x1A14, 0x1A44}, {0x1760, 0x17E0}, {0x18F0, 0x19A7}, {0x00, 0x2F} };
+    long total = 0, good = 0;
+    for (int k = 0; k < 6; k++) {
+        for (long i = ranges[k][0]; i <= ranges[k][1] && i < size; i++) {
+            total++;
+            if (data[i] == 0xFD || data[i] == 0x00) { good++; }
+        }
+    }
+    if (total == 0) { return 0; }
+    return (good >= 100) && (good * 10 >= total);
+}
+static long countValueInRange(unsigned char *data, long size, long start, long end, unsigned char val) {
+    if (start < 0) { start = 0; }
+    if (end >= size) { end = size - 1; }
+    long n = 0;
+    for (long i = start; i <= end; i++) { if (data[i] == val) { n++; } }
+    return n;
+}
+/* Aplica so as faixas de itens da V2 (roupas/conjuntos/acessorios,
+ * comidas, comidas especiais, interiores, tesouros/presentes, itens) num
+ * save que nao e savedataArc. O dinheiro ja foi tratado antes por
+ * editMoney. Retornos: 0 ok; -10 layout nao confere (nao editei nada);
+ * -2 falhou o backup (nao editei); -3 nao abriu/nao leu (nao editei);
+ * -11 verificacao falhou, backup restaurado; -12 verificacao falhou e
+ * nao consegui restaurar. */
+static int addItemsGeneric(SaveInfo *s) {
+    if (doBackup(s) == 0) { return -2; }
+    FILE *f = fopen(s->file, "r+b"); if (!f) { return -3; }
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz <= (long)(ADDALL_MONEY_OFFSET + 4)) { fclose(f); return -3; }
+    unsigned char *data = (unsigned char*)malloc((size_t)sz); if (!data) { fclose(f); return -3; }
+    if (fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
+    if (layoutLooksLikeSavedataArc(data, sz) == 0) { free(data); fclose(f); return -10; }
+    int changed = 0;
+    changed += fillRange(data, sz, 0x30, 0xE27, 0x63);   /* Roupas / Conjuntos / Acessorios = 99 */
+    changed += fillRange(data, sz, 0x17F0, 0x18D6, 0x63); /* Comidas = 99 */
+    changed += fillRange(data, sz, 0x1A14, 0x1A44, 0x63); /* Comidas Especiais = 99 */
+    changed += fillRange(data, sz, 0x1760, 0x17E0, 0x55); /* Interiores = 85 */
+    changed += fillRange(data, sz, 0x18F0, 0x19A7, 0x55); /* Tesouros / Presentes = 85 */
+    changed += fillRange(data, sz, 0x00, 0x2F, 0x63);     /* Itens = 99 */
+    fseek(f, 0, SEEK_SET);
+    if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
+    fclose(f); free(data);
+    /* Verificacao: reler e conferir se as faixas ficaram com os valores
+     * esperados (0x63 nas faixas de 99, 0x55 nas de 85). Se nenhuma faixa
+     * mudou, a escrita nao pegou e o .bak e restaurado. */
+    FILE *vf = fopen(s->file, "rb"); if (!vf) { return -12; }
+    unsigned char *chk = (unsigned char*)malloc((size_t)sz); if (!chk) { fclose(vf); return -12; }
+    int ok = 0;
+    if (fread(chk, 1, (size_t)sz, vf) == (size_t)sz) {
+        long got = 0;
+        got += countValueInRange(chk, sz, 0x30, 0xE27, 0x63);
+        got += countValueInRange(chk, sz, 0x17F0, 0x18D6, 0x63);
+        got += countValueInRange(chk, sz, 0x1A14, 0x1A44, 0x63);
+        got += countValueInRange(chk, sz, 0x1760, 0x17E0, 0x55);
+        got += countValueInRange(chk, sz, 0x18F0, 0x19A7, 0x55);
+        got += countValueInRange(chk, sz, 0x00, 0x2F, 0x63);
+        ok = (changed == 0) || (got > 0);
+    }
+    free(chk); fclose(vf);
+    if (ok) { readMoneyFor(s); return 0; }
+    if (restoreBackupFile(s)) { readMoneyFor(s); return -11; }
+    return -12;
+}
+/* "Adicionar Tudo" da tecla A (e do SELECT, que continua como atalho).
+ * savedataArc.txt: usa os offsets fixos da V2 (addAllForSave, como na
+ * V4.2). Outro save do Checkpoint: dinheiro pela busca (editMoney) e
+ * itens pelos offsets da V2 com verificacao de layout
+ * (addItemsGeneric). Retornos: 0 tudo ok; 1 dinheiro ja estava no MAX
+ * e itens ok; 2 dinheiro ok, itens nao aplicados (layout nao confere);
+ * -2 dinheiro nao achado; -3 falha no backup; -4 arquivo travado ou
+ * invalido; -8 verificacao falhou, backup restaurado; -9 falhou e NAO
+ * restaurou o .bak; -11 itens falharam, backup restaurado; -12 itens
+ * falharam e NAO restaurou o .bak. */
+static int doAddAll(SaveInfo *s) {
+    if (strstr(s->file, "savedataArc") != NULL) {
+        int r = addAllForSave(s);
+        if (r == 0) { return 0; }
+        if (r == -1) { return -1; }
+        if (r == -2) { return -3; }
+        if (r == -3) { return -4; }
+        if (r == -4) { return -8; }
+        if (r == -5) { return -9; }
+        return -4;
+    }
+    int r = editMoney(s);
+    if ((r != 0) && (r != 1)) {
+        if (r == -2) { return -2; }
+        if (r == -3) { return -3; }
+        if (r == -8) { return -8; }
+        if (r == -9) { return -9; }
+        return -4;
+    }
+    int ri = addItemsGeneric(s);
+    if (ri == 0) { return (r == 1) ? 1 : 0; }
+    if (ri == -10) { return 2; }
+    if (ri == -2) { return -3; }
+    if (ri == -3) { return -4; }
+    if (ri == -11) { return -11; }
+    if (ri == -12) { return -12; }
+    return -4;
+}
+/* Desenha uma linha de texto (C2D_DrawText usa o Y como linha de base
+ * da fonte, nao o topo: o chamador passa a base = topo + 13, na
+ * escala 0.5). O painel escuro atras do texto e desenhado em drawUI. */
+static void drawTextLine(const char *text, float x, float y, u32 color) {
+    C2D_Text t;
+    if (textBuf == NULL) { return; }
+    C2D_TextBufClear(textBuf);
+    C2D_TextParse(&t, textBuf, text);
+    C2D_TextOptimize(&t);
+    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, 0.5f, 0.5f, color);
+}
+/* Tela de cima: instrucoes em AZUL + lista de saves (selecionado em
+ * AMARELO, os outros em branco). O titulo da imagem fica visivel acima
+ * do painel. */
+static void buildTopLines(void) {
+    topLineCount = 0;
+    addLine(topLines, &topLineCount, COL_BLUE, "Tomodachi Life - Save Editor V4.3");
+    addLine(topLines, &topLineCount, COL_BLUE, "Aperte A pra adicionar tudo no save selecionado.");
+    addLine(topLines, &topLineCount, COL_BLUE, "Cima/Baixo: escolher o save");
+    addLine(topLines, &topLineCount, COL_BLUE, "A (2x): Adicionar Tudo | Y: restaurar .bak");
+    addLine(topLines, &topLineCount, COL_BLUE, "B (2x): sair | START: voltar ao menu HOME");
+    addLine(topLines, &topLineCount, COL_BLUE, "Backup .bak automatico antes de editar.");
+    addLine(topLines, &topLineCount, COL_GRAY, "----------------------------------------");
     if (saveCount == 0) {
-        printf("%s", COL_RED); printf("%s", "NENHUM SAVE ACHADO!\n");
-        printf("%s", COL_CLOUD); printf("%s", "1. Abra o Checkpoint\n"); printf("%s", "2. Faca backup do Tomodachi\n"); printf("%s", "3. Aperte X pra atualizar\n");
-        printf("%s", COL_GRAY); printf("%s", "Procurado em:\n"); printf("%s", "3ds/Checkpoint/saves/...\n");
+        addLine(topLines, &topLineCount, COL_RED, "NENHUM SAVE ACHADO!");
+        addLine(topLines, &topLineCount, COL_BLUE, "1. Abra o Checkpoint");
+        addLine(topLines, &topLineCount, COL_BLUE, "2. Faca backup do Tomodachi");
+        addLine(topLines, &topLineCount, COL_BLUE, "3. Aperte X pra atualizar");
+        addLine(topLines, &topLineCount, COL_GRAY, "Procurado em: 3ds/Checkpoint/saves/...");
     } else {
-        printf("%s", COL_CLOUD); printf("%s", "Saves encontrados: "); printf("%s", COL_LEAF); printf("%d\n", (int)saveCount);
-        printf("%s", COL_GRAY); printf("%s", "----------------------------------------\n");
+        addLine(topLines, &topLineCount, COL_BLUE, "Saves:");
         for (int i = 0; i < saveCount; i++) {
             SaveInfo *s = &saves[i]; char nameT[44]; truncLine(nameT, s->name, 40);
             char mark = ' '; if (i == selected) { mark = '>'; }
-            const char *selCol = COL_CLOUD; if (i == selected) { selCol = COL_LEAF; }
-            printf("%s%c [%d] %s\n", selCol, (int)mark, (int)(i + 1), nameT);
-            if (s->moneyFound != 0) {
-                printf("%s", COL_CLOUD); printf("%s", "    Tamanho: "); printf("%s", COL_SKY); printf("%ld KB ", (long)(s->size / 1024));
-                printf("%s", COL_CLOUD); printf("%s", "| "); printf("%s", COL_SUN); printf("%s", "[$] "); printf("%s", COL_SUN);
-                printf("%u", (unsigned int)s->money); printf("%s", COL_CLOUD); printf("%s", " cents\n");
-                printf("%s", COL_CLOUD); printf("%s", "    Copias: "); printf("%s", COL_SKY); printf("%d ", (int)s->moneyCopies);
-                printf("%s", COL_CLOUD); printf("%s", "| Status: ");
-                if (s->money == (u32)MONEY_MAX_CENTS) { printf("%s", COL_LEAF); printf("%s", "JA NO MAX!\n"); } else { printf("%s", COL_LEAF); printf("%s\n", s->status); }
-            } else {
-                printf("%s", COL_CLOUD); printf("%s", "    Tamanho: "); printf("%s", COL_SKY); printf("%ld KB\n", (long)(s->size / 1024));
-                printf("%s", COL_RED); printf("%s", "    Status: "); printf("%s\n", s->status);
-            }
-            char fileT[40]; truncLine(fileT, s->file, 36); printf("%s", COL_GRAY); printf("%s", "    Arq: "); printf("%s\n", fileT);
+            addLine(topLines, &topLineCount, (i == selected) ? COL_YELLOW : COL_CLOUD, "%c [%d] %s", (int)mark, i + 1, nameT);
         }
     }
-    printf("%s", COL_GRAY); printf("%s", "----------------------------------------\n");
-    if (needConfirm != 0) { printf("%s", COL_SUN); printf("%s", "Aperte A DE NOVO pra confirmar!\n"); } else if (needConfirmAddAll != 0) { printf("%s", COL_SUN); printf("%s", "SELECT de novo p/ Adicionar Tudo!\n"); } else { printf("%s", COL_CLOUD); printf("%s", "Use "); printf("%s", COL_SKY); printf("%s", "Cima/Baixo"); printf("%s", COL_CLOUD); printf("%s", " pra escolher\n"); }
-    if (botConsole) { consoleSelect(botConsole); }
-    printf("%s", "\x1b[2J"); printf("%s", COL_SKY); printf("%s", "--- CONTROLES ---\n");
-    printf("%s", COL_LEAF); printf("%s", "A"); printf("%s", COL_CLOUD); printf("%s", " - Editar dinheiro pra "); printf("%s", COL_SUN); printf("%s", "[$] 999.999\n");
-    printf("%s", COL_SKY); printf("%s", "B"); printf("%s", COL_CLOUD); printf("%s", " - Fazer backup .bak\n");
-    printf("%s", COL_SUN); printf("%s", "X"); printf("%s", COL_CLOUD); printf("%s", " - Atualizar lista\n");
-    printf("%s", COL_PINK); printf("%s", "Y"); printf("%s", COL_CLOUD); printf("%s", " - Restaurar backup\n");
-    printf("%s", COL_PINK); printf("%s", "SELECT"); printf("%s", COL_CLOUD); printf("%s", " - Adicionar Tudo\n");
-    printf("%s", COL_RED); printf("%s", "START"); printf("%s", COL_CLOUD); printf("%s", " - Sair\n");
-    printf("%s", COL_GRAY); printf("%s", "--------------------------------------\n");
-    printf("%s", COL_SUN); printf("%s", "Aviso: sem recalculo de checksum.\n");
-    printf("%s", COL_SUN); printf("%s", "Se o jogo recusar, Y restaura .bak\n");
-    printf("%s", COL_CLOUD); printf("%s", "Selecionado: ");
-    if (saveCount > 0) { printf("%s", COL_LEAF); printf("%s\n", saves[selected].name); } else { printf("%s", COL_RED); printf("%s", "nenhum\n"); }
-    printf("%s%s\n", msgColor, msg); printf("%s", COL_RESET);
-    gfxFlushBuffers(); gspWaitForVBlank();
+}
+/* Tela de baixo: detalhes do save selecionado, status, mensagens de
+ * operacao e avisos. */
+static void buildBotLines(void) {
+    botLineCount = 0;
+    addLine(botLines, &botLineCount, COL_CLOUD, "--- Save selecionado ---");
+    if (saveCount == 0) {
+        addLine(botLines, &botLineCount, COL_CLOUD, "Nenhum save selecionado.");
+        addLine(botLines, &botLineCount, COL_CLOUD, "Faca backup no Checkpoint e aperte X.");
+    } else {
+        SaveInfo *s = &saves[selected];
+        char nameT[36]; truncLine(nameT, s->name, 32);
+        addLine(botLines, &botLineCount, COL_CLOUD, "Nome: %s", nameT);
+        addLine(botLines, &botLineCount, COL_CLOUD, "Tamanho: %ld KB", (long)(s->size / 1024));
+        if (s->moneyFound != 0) {
+            addLine(botLines, &botLineCount, COL_CLOUD, "Dinheiro: %u cents", (unsigned int)s->money);
+            if (s->money == (u32)MONEY_MAX_CENTS) {
+                addLine(botLines, &botLineCount, COL_GREEN, "Copias: %d | Status: JA NO MAX!", (int)s->moneyCopies);
+            } else {
+                addLine(botLines, &botLineCount, COL_CLOUD, "Copias: %d | Status: %s", (int)s->moneyCopies, s->status);
+            }
+        } else {
+            addLine(botLines, &botLineCount, COL_RED, "Dinheiro: nao achado");
+            addLine(botLines, &botLineCount, COL_RED, "Status: %s", s->status);
+        }
+        char fileT[40]; truncLine(fileT, s->file, 36);
+        addLine(botLines, &botLineCount, COL_GRAY, "Arq: %s", fileT);
+    }
+    addLine(botLines, &botLineCount, COL_GRAY, "--------------------------------------");
+    /* Perguntas de confirmacao/saida e mensagens de operacao. */
+    if (needConfirmExit != 0) {
+        addLine(botLines, &botLineCount, COL_RED, "Aperte B de novo pra sair");
+        addLine(botLines, &botLineCount, COL_RED, "ou A pra continuar no Homebrew.");
+    } else if (needConfirmAddAll != 0) {
+        addLine(botLines, &botLineCount, COL_GREEN, "Aperte A de novo pra confirmar!");
+    } else {
+        /* A mensagem pode ter 2 linhas separadas por '\n'. */
+        char msgCopy[128]; snprintf(msgCopy, sizeof(msgCopy), "%s", msg);
+        char *line = msgCopy;
+        for (char *p = msgCopy; ; p++) {
+            if ((*p == '\n') || (*p == '\0')) {
+                char end = *p; *p = '\0';
+                if (line[0] != '\0') { addLine(botLines, &botLineCount, msgColor, "%s", line); }
+                if (end == '\0') { break; }
+                line = p + 1;
+            }
+        }
+    }
+    addLine(botLines, &botLineCount, COL_SUN, "Aviso: sem recalculo de checksum.");
+    addLine(botLines, &botLineCount, COL_SUN, "Se o jogo recusar, Y restaura .bak");
+}
+static void drawUI(void) {
+    buildTopLines();
+    buildBotLines();
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    /* Tela de cima: fundo top.png + painel + texto. */
+    C2D_TargetClear(topTarget, C2D_Color32(0, 0, 0, 255));
+    C2D_SceneBegin(topTarget);
+    if (bgOk != 0) { C2D_DrawImageAt(imgTop, 0.0f, 0.0f, 0.0f, NULL, 1.0f, 1.0f); }
+    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 400.0f, 240.0f, C2D_Color32(0, 40, 80, 255)); }
+    C2D_DrawRectSolid(0.0f, 56.0f, 0.1f, 400.0f, 184.0f, COL_PANEL);
+    for (int i = 0; i < topLineCount; i++) {
+        drawTextLine(topLines[i].text, 8.0f, (float)(UI_TOP_Y + 13 + i * UI_TOP_STEP), topLines[i].color);
+    }
+    /* Tela de baixo: fundo bottom.png (praia) + painel + texto. */
+    C2D_TargetClear(botTarget, C2D_Color32(0, 0, 0, 255));
+    C2D_SceneBegin(botTarget);
+    if (bgOk != 0) { C2D_DrawImageAt(imgBot, 0.0f, 0.0f, 0.0f, NULL, 1.0f, 1.0f); }
+    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 320.0f, 240.0f, C2D_Color32(0, 40, 80, 255)); }
+    C2D_DrawRectSolid(0.0f, 0.0f, 0.1f, 320.0f, 240.0f, COL_PANEL);
+    for (int i = 0; i < botLineCount; i++) {
+        drawTextLine(botLines[i].text, 8.0f, (float)(UI_BOT_Y + 13 + i * UI_BOT_STEP), botLines[i].color);
+    }
+    C3D_FrameEnd(0);
+}
+/* Tecla A (e SELECT): "Adicionar Tudo" com confirmacao dupla. Se a
+ * pergunta de saida do B estiver aberta, o A cancela a saida em vez
+ * de editar. */
+static void pressAddAll(void) {
+    if (needConfirmExit != 0) {
+        needConfirmExit = 0; needConfirmAddAll = 0;
+        setMsg("Continuando no Homebrew.", COL_LEAF);
+        return;
+    }
+    if (saveCount == 0) { setMsg("Sem save pra Adicionar Tudo.", COL_RED); return; }
+    if (needConfirmAddAll == 0) { needConfirmAddAll = 1; setMsg("Aperte A de novo pra confirmar!", COL_LEAF); return; }
+    needConfirmAddAll = 0;
+    SaveInfo *s = &saves[selected];
+    setMsg("Adicionando tudo, aguarde...", COL_SUN); drawUI();
+    int r = doAddAll(s);
+    if (r == 0) { setMsg("OK! Tudo adicionado! Restaure no Checkpoint.", COL_LEAF); }
+    else if (r == 1) { setMsg("Dinheiro ja no MAX! Itens adicionados!", COL_LEAF); }
+    else if (r == 2) { setMsg("Dinheiro no MAX! Itens nao aplicados aqui.", COL_SUN); }
+    else if (r == -1) { setMsg("So funciona em savedataArc.txt.", COL_RED); }
+    else if (r == -2) { setMsg("Dinheiro nao achado nesse save.", COL_RED); }
+    else if (r == -3) { setMsg("Falha no backup. Nao editei.", COL_RED); }
+    else if (r == -4) { setMsg("Arquivo travado. Feche o jogo.", COL_RED); }
+    else if (r == -8) { setMsg("Verificacao falhou. Backup restaurado.", COL_RED); }
+    else if (r == -9) { setMsg("Falhou e NAO restaurei o .bak!", COL_RED); }
+    else if (r == -11) { setMsg("Itens falharam. Backup restaurado.", COL_RED); }
+    else if (r == -12) { setMsg("Itens falharam e NAO restaurei o .bak!", COL_RED); }
+    else { setMsg("Erro em Adicionar Tudo. Veja .bak", COL_RED); }
 }
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     gfxInitDefault();
-    topConsole = consoleInit(GFX_TOP, NULL);
-    botConsole = consoleInit(GFX_BOTTOM, NULL);
+    /* Interface V4.3 (citro2d): fundos top.png/bottom.png embutidos nas
+     * telas e texto por cima. Sem consoleInit: o console de texto da
+     * libctru pintaria o fundo de cada celula de preto opaco e
+     * apagaria as imagens. */
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+    C2D_Prepare();
+    topTarget = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    botTarget = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    textBuf = C2D_TextBufNew(UI_MAX_LINES * 64);
+    sheet = C2D_SpriteSheetLoadFromMem(sprites_t3x, sprites_t3x_size);
+    if (sheet != NULL) {
+        imgTop = C2D_SpriteSheetGetImage(sheet, 0);
+        imgBot = C2D_SpriteSheetGetImage(sheet, 1);
+        bgOk = 1;
+    }
     scanSaves(); refreshAllMoney();
-    if (saveCount == 0) { setMsg("Nenhum save. Abra Checkpoint e faca backup.", COL_RED); } else { setMsg("V4.2 pronta. Escolha um save.", COL_LEAF); }
+    if (saveCount == 0) { setMsg("Nenhum save. Abra Checkpoint e faca backup.", COL_RED); } else { setMsg("V4.3 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
     while (aptMainLoop()) {
         hidScanInput(); u32 kDown = hidKeysDown(); int acted = 0;
-        if ((kDown & KEY_DUP) != 0) { if (saveCount > 0) { selected = (selected + saveCount - 1) % saveCount; } needConfirm = 0; needConfirmAddAll = 0; acted = 1; }
-        if ((kDown & KEY_DDOWN) != 0) { if (saveCount > 0) { selected = (selected + 1) % saveCount; } needConfirm = 0; needConfirmAddAll = 0; acted = 1; }
-        if ((kDown & KEY_X) != 0) { scanSaves(); refreshAllMoney(); setMsg("Lista atualizada.", COL_SKY); needConfirm = 0; needConfirmAddAll = 0; acted = 1; }
-        if ((kDown & KEY_A) != 0) {
-            needConfirmAddAll = 0;
-            if (saveCount == 0) { setMsg("Sem save pra editar.", COL_RED); acted = 1; }
-            else if (needConfirm == 0) { needConfirm = 1; setMsg("Aperte A de novo pra confirmar!", COL_SUN); acted = 1; }
-            else {
-                needConfirm = 0; SaveInfo *s = &saves[selected]; setMsg("Editando, aguarde...", COL_SUN); drawUI(); int r = editMoney(s);
-                if (r == 0) { setMsg("OK! Dinheiro no MAX! Restaure no Checkpoint.", COL_LEAF); }
-                else if (r == 1) { setMsg("Ja estava no MAX!", COL_LEAF); }
-                else if (r == -2) { setMsg("Dinheiro nao achado nesse save.", COL_RED); }
-                else if (r == -3) { setMsg("Falha no backup. Nao editei.", COL_RED); }
-                else if (r == -4) { setMsg("Arquivo travado. Feche o jogo.", COL_RED); }
-                else if (r == -8) { setMsg("Verificacao falhou. Backup restaurado.", COL_RED); }
-                else if (r == -9) { setMsg("Falhou e NAO restaurei o .bak!", COL_RED); }
-                else { setMsg("Erro ao editar. Veja backup .bak", COL_RED); }
-                acted = 1;
-            }
-        }
+        if ((kDown & KEY_DUP) != 0) { if (saveCount > 0) { selected = (selected + saveCount - 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_DDOWN) != 0) { if (saveCount > 0) { selected = (selected + 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_X) != 0) { scanSaves(); refreshAllMoney(); setMsg("Lista atualizada.", COL_SKY); needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_A) != 0) { pressAddAll(); acted = 1; }
+        else if ((kDown & KEY_SELECT) != 0) { pressAddAll(); acted = 1; }
         if ((kDown & KEY_B) != 0) {
+            /* B nao faz mais backup (ele e automatico antes de editar).
+             * B agora pergunta se quer sair do app. */
             needConfirmAddAll = 0;
-            if (saveCount > 0) { if (doBackup(&saves[selected]) != 0) { setMsg("Backup .bak criado!", COL_LEAF); } else { setMsg("Falha no backup.", COL_RED); } } else { setMsg("Sem save.", COL_RED); }
-            needConfirm = 0; acted = 1;
+            if (needConfirmExit == 0) { needConfirmExit = 1; setMsg("Aperte B de novo pra sair", COL_RED); }
+            else { break; }
+            acted = 1;
         }
         if ((kDown & KEY_Y) != 0) {
-            needConfirmAddAll = 0;
+            needConfirmAddAll = 0; needConfirmExit = 0;
             if (saveCount > 0) {
                 SaveInfo *s = &saves[selected];
                 if (restoreBackupFile(s)) { refreshAllMoney(); setMsg("Backup restaurado!", COL_LEAF); }
                 else { setMsg("Sem backup .bak pra restaurar.", COL_RED); }
             }
-            needConfirm = 0; acted = 1;
+            acted = 1;
         }
-        if ((kDown & KEY_SELECT) != 0) {
-            needConfirm = 0;
-            if (saveCount == 0) { setMsg("Sem save pra Adicionar Tudo.", COL_RED); acted = 1; }
-            else if (needConfirmAddAll == 0) { needConfirmAddAll = 1; setMsg("SELECT de novo p/ Adicionar Tudo!", COL_SUN); acted = 1; }
-            else {
-                needConfirmAddAll = 0; SaveInfo *s = &saves[selected]; setMsg("Adicionando tudo, aguarde...", COL_SUN); drawUI(); int r = addAllForSave(s);
-                if (r == 0) { setMsg("OK! Tudo adicionado! Restaure no Checkpoint.", COL_LEAF); }
-                else if (r == -1) { setMsg("So funciona em savedataArc.txt.", COL_RED); }
-                else if (r == -2) { setMsg("Falha no backup. Nao editei.", COL_RED); }
-                else if (r == -3) { setMsg("Save invalido ou travado.", COL_RED); }
-                else if (r == -4) { setMsg("Verificacao falhou. Backup restaurado.", COL_RED); }
-                else if (r == -5) { setMsg("Falhou e NAO restaurei o .bak!", COL_RED); }
-                else { setMsg("Erro em Adicionar Tudo. Veja .bak", COL_RED); }
-                acted = 1;
-            }
+        if ((kDown & KEY_START) != 0) {
+            /* START minimiza: aptJumpToHomeMenu() volta ao menu HOME e
+             * so retorna quando o app e reaberto (libctru apt.c), ou
+             * seja, o app fica suspenso no menu HOME ate o usuario
+             * fecha-lo com X. Depois de voltar, redesenha a tela. */
+            needConfirmAddAll = 0; needConfirmExit = 0;
+            setMsg("Voltando ao menu HOME...", COL_SKY); drawUI();
+            aptJumpToHomeMenu();
+            needRedraw = 1;
+            setMsg("De volta! Escolha um save.", COL_LEAF);
+            acted = 1;
         }
-        if ((kDown & KEY_START) != 0) { break; }
         if ((acted != 0) || (needRedraw != 0)) { drawUI(); needRedraw = 0; }
         gspWaitForVBlank();
     }
+    if (sheet != NULL) { C2D_SpriteSheetFree(sheet); }
+    if (textBuf != NULL) { C2D_TextBufDelete(textBuf); }
+    C2D_Fini();
+    C3D_Fini();
     gfxExit(); return 0;
 }
