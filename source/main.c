@@ -7,6 +7,7 @@
 #include <3ds.h>
 #include <citro2d.h>
 #include "sprites_t3x.h" /* Gerada pelo bin2o no build (ver comentario abaixo). */
+#include "region_data.h" /* V4.4: offsets por regiao, cores validas, CRC16 de Mii. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,12 +45,13 @@
 #define MAX_SAVES 20
 #define MAX_PATH 512
 #define MONEY_MAX_CENTS 99999999
-/* Se o valor candidato aparecer mais vezes que isso nos ultimos 128 KB,
- * provavelmente nao e o dinheiro (falso positivo) e a edicao e recusada. */
-#define MONEY_MAX_COPIES 10
-/* Offsets fixos do "Adicionar Tudo" da V2, validos para savedataArc.txt.
- * Dinheiro maximo em 0x1E4BB8 = 99999999 (0x05F5E0FF, little-endian). */
-#define ADDALL_MONEY_OFFSET 0x1E4BB8
+/* A V4.3 procurava o dinheiro com uma varredura heuristica nos ultimos
+ * 128 KB e escrevia em TODAS as copias do valor achado. Isso foi
+ * REMOVIDO na V4.4: a varredura achou "14 cents" num save US cujo
+ * dinheiro real e $91.70, e escrever em copias erradas corrompe o
+ * save. Agora o dinheiro e lido e escrito num UNICO offset, detectado
+ * por conteudo (ver region_data.h: tl_detect_money_offset). Nunca
+ * mais offset fixo e nunca mais "todas as copias". */
 
 typedef struct {
     char name[64];
@@ -59,7 +61,13 @@ typedef struct {
     u32 money;
     long moneyOffset;
     int moneyFound;
-    int moneyCopies;
+    int moneyCand;      /* indice do candidato de dinheiro/ilha detectado */
+    int region;         /* TL_REGION_US/EU/JP/KR ou TL_REGION_UNKNOWN */
+    int regionManual;   /* 1 quando o usuario trocou a regiao com L/R */
+    char regionSrc[12]; /* "titulo", "tamanho", "conteudo" ou "manual" */
+    char islandName[24];/* nome da ilha em ASCII ('?' p/ nao-ASCII) */
+    int miiChecked;     /* Miis registrados com CRC conferido */
+    int miiBroken;      /* deles, quantos tem CRC quebrado */
     char status[32];
 } SaveInfo;
 
@@ -199,7 +207,7 @@ static int addSave(const char *folder, const char *displayName) {
     snprintf(s->name, sizeof(s->name), "%s", displayName);
     snprintf(s->folder, sizeof(s->folder), "%s", folder);
     snprintf(s->file, sizeof(s->file), "%s", mainFile);
-    s->size = sz; snprintf(s->status, sizeof(s->status), "%s", "OK"); s->moneyOffset = -1; saveCount++; return 1;
+    s->size = sz; snprintf(s->status, sizeof(s->status), "%s", "OK"); s->moneyOffset = -1; s->region = TL_REGION_UNKNOWN; saveCount++; return 1;
 }
 /* Adiciona um arquivo de save direto, pelo caminho completo.
  * Usado para os 4 caminhos fixos da V2 (savedataArc.txt). */
@@ -213,11 +221,11 @@ static int addSaveFile(const char *path, const char *displayName) {
     snprintf(s->name, sizeof(s->name), "%s", displayName);
     snprintf(s->folder, sizeof(s->folder), "%s", path);
     snprintf(s->file, sizeof(s->file), "%s", path);
-    s->size = st.st_size; snprintf(s->status, sizeof(s->status), "%s", "OK"); s->moneyOffset = -1; saveCount++; return 1;
+    s->size = st.st_size; snprintf(s->status, sizeof(s->status), "%s", "OK"); s->moneyOffset = -1; s->region = TL_REGION_UNKNOWN; saveCount++; return 1;
 }
 static void scanSaves(void) {
     saveCount = 0; selected = 0; saveScroll = 0;
-    const char *bases[] = { "sdmc:/3ds/Checkpoint/saves/000400000008C300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C300", "sdmc:/3ds/Checkpoint/saves/000400000008C400 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C400", "sdmc:/3ds/Checkpoint/saves/00040000000EC300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/00040000000EC300", NULL };
+    const char *bases[] = { "sdmc:/3ds/Checkpoint/saves/000400000008C300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C300", "sdmc:/3ds/Checkpoint/saves/000400000008C400 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C400", "sdmc:/3ds/Checkpoint/saves/00040000000EC300 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/00040000000EC300", "sdmc:/3ds/Checkpoint/saves/0004000000035100 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/0004000000035100", "sdmc:/3ds/Checkpoint/saves/000400000008C500 Tomodachi Life", "sdmc:/3ds/Checkpoint/saves/000400000008C500", NULL };
     for (int b = 0; bases[b] != NULL; b++) {
         DIR *d = opendir(bases[b]); if (!d) { continue; }
         struct dirent *e = NULL;
@@ -245,7 +253,7 @@ static void scanSaves(void) {
         struct dirent *e = NULL;
         while ((e = readdir(d)) != NULL) {
             if (e->d_name[0] == '.') { continue; }
-            if ((strstr(e->d_name, "Tomodachi") == NULL) && (strstr(e->d_name, "008C3") == NULL) && (strstr(e->d_name, "008C4") == NULL) && (strstr(e->d_name, "EC300") == NULL)) { continue; }
+            if ((strstr(e->d_name, "Tomodachi") == NULL) && (strstr(e->d_name, "008C3") == NULL) && (strstr(e->d_name, "008C4") == NULL) && (strstr(e->d_name, "008C5") == NULL) && (strstr(e->d_name, "EC300") == NULL) && (strstr(e->d_name, "0035100") == NULL)) { continue; }
             char g[MAX_PATH]; snprintf(g, sizeof(g), "%s/%s", "sdmc:/3ds/Checkpoint/saves", e->d_name);
             DIR *dg = opendir(g); if (!dg) { continue; }
             struct dirent *eb = NULL;
@@ -264,6 +272,64 @@ static void scanSaves(void) {
     addSaveFile("sdmc:/3ds/Checkpoint/saves/TomodachiLife/savedataArc.txt", "savedataArc (Checkpoint 2)");
     addSaveFile("sdmc:/TomodachiLife/savedataArc.txt", "savedataArc (raiz)");
 }
+/* --- Deteccao de regiao + dinheiro (V4.4) --- */
+/* Ordem dos sinais: 1) Title ID no caminho do Checkpoint (primario);
+ * 2) tamanho do arquivo (JP/KR tem tamanho proprio); 3) conteudo
+ * (dinheiro plausivel + nome da ilha legivel no offset da regiao).
+ * O dinheiro NUNCA e procurado por varredura: ele e lido do offset
+ * canonico da regiao detectada (US 0x1E4BB8, EU 0x1E4BC8, JP
+ * 0x14BCA8, KR 0x1EFF68), e o outro candidato US/EU so e usado se o
+ * canonico falhar na validacao. Verdade de campo (.bak real, 23:27):
+ * dinheiro 9170 UNICO no arquivo, em 0x1E4BB8; ilha "Tomodachi" em
+ * 0x1E4BCC; em 0x1E4BC8 ha so o valor 2. O "14 cents" da V4.3 era a
+ * heuristica achando um u32==14 em 0x1E4C83 — nunca mais varredura. */
+static int regionFromTitleId(const char *path) {
+    if (path == NULL) { return TL_REGION_UNKNOWN; }
+    if ((strstr(path, "000400000008C300") != NULL) || (strstr(path, "0008C300") != NULL)) { return TL_REGION_US; }
+    if ((strstr(path, "000400000008C400") != NULL) || (strstr(path, "0008C400") != NULL)) { return TL_REGION_EU; }
+    if ((strstr(path, "0004000000035100") != NULL) || (strstr(path, "00035100") != NULL) || (strstr(path, "00040000000EC300") != NULL)) { return TL_REGION_JP; }
+    if ((strstr(path, "000400000008C500") != NULL) || (strstr(path, "0008C500") != NULL)) { return TL_REGION_KR; }
+    return TL_REGION_UNKNOWN;
+}
+static int detectRegionFor(SaveInfo *s, unsigned char *buf, long sz) {
+    int region = TL_REGION_UNKNOWN;
+    const char *src = "?";
+    int manualMode = (s->regionManual != 0) && (s->region != TL_REGION_UNKNOWN);
+    if (manualMode != 0) {
+        region = s->region; src = "manual";
+    } else {
+        region = regionFromTitleId(s->folder);
+        if (region == TL_REGION_UNKNOWN) { region = regionFromTitleId(s->file); }
+        if (region != TL_REGION_UNKNOWN) { src = "titulo"; }
+        else if (tl_size_matches_region(sz, TL_REGION_JP)) { region = TL_REGION_JP; src = "tamanho"; }
+        else if (tl_size_matches_region(sz, TL_REGION_KR)) { region = TL_REGION_KR; src = "tamanho"; }
+    }
+    long moneyOff = -1, islandOff = -1;
+    int cand = -1;
+    if (region != TL_REGION_UNKNOWN) {
+        const TlRegionInfo *ri = tl_region_info(region);
+        cand = tl_detect_money_offset(buf, sz, ri, &moneyOff, &islandOff);
+    }
+    if ((cand < 0) && (manualMode == 0)) {
+        /* Canonico nao validou (ou nao ha pista de regiao): busca
+         * global por conteudo. No modo manual NAO ha busca global:
+         * a regiao escolhida pelo usuario vale, e a falha aparece
+         * como dinheiro nao confirmado em vez de trocar a regiao
+         * por baixo dos panos. */
+        int gRegion = TL_REGION_UNKNOWN; long gMO = -1, gIO = -1;
+        if (tl_detect_money_offset_global(buf, sz, &gRegion, &gMO, &gIO) != 0) {
+            region = gRegion; moneyOff = gMO; islandOff = gIO; src = "conteudo";
+            cand = (gMO == tl_region_info(gRegion)->moneyCand[0]) ? 0 : 1;
+        }
+    }
+    if ((cand < 0) || (region == TL_REGION_UNKNOWN)) { return 0; }
+    s->region = region; s->moneyOffset = moneyOff; s->moneyCand = cand;
+    snprintf(s->regionSrc, sizeof(s->regionSrc), "%s", src);
+    tl_island_name_to_ascii(buf, sz, islandOff, s->islandName, sizeof(s->islandName));
+    s->money = readLE32(buf + moneyOff);
+    s->moneyFound = 1;
+    return 1;
+}
 static void readMoneyFor(SaveInfo *s) {
     FILE *f = fopen(s->file, "rb"); if (!f) { snprintf(s->status, sizeof(s->status), "%s", "ERRO ABRIR"); return; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
@@ -271,27 +337,23 @@ static void readMoneyFor(SaveInfo *s) {
     unsigned char *buf = (unsigned char*)malloc((size_t)sz); if (!buf) { fclose(f); snprintf(s->status, sizeof(s->status), "%s", "SEM MEMORIA"); return; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); snprintf(s->status, sizeof(s->status), "%s", "ERRO LER"); return; }
     fclose(f);
-    long start = (sz > 131072) ? (sz - 131072) : 0; long foundOff = -1; u32 foundVal = 0; int copies = 0;
-    /* Varredura byte a byte (antes era de 4 em 4, e podia perder um valor
-     * desalinhado). Procura de tras para frente, como na V4. */
-    for (long off = sz - 4; off >= start; off--) {
-        u32 v = readLE32(buf + off);
-        if ((v > 0) && (v <= (u32)MONEY_MAX_CENTS)) {
-            u32 nxt = 0; if ((off + 4) < sz) { nxt = readLE32(buf + off + 4); }
-            if (nxt == (u32)0xFFFFFFFF) { continue; }
-            foundOff = off; foundVal = v; break;
-        }
+    s->moneyFound = 0; s->moneyOffset = -1; s->moneyCand = -1;
+    if (s->regionManual == 0) { s->region = TL_REGION_UNKNOWN; }
+    s->islandName[0] = '\0'; s->miiChecked = 0; s->miiBroken = 0;
+    if (detectRegionFor(s, buf, sz) == 0) {
+        if (s->regionManual != 0) { snprintf(s->status, sizeof(s->status), "%s", "DINH. NAO CONFIRMADO"); }
+        else { snprintf(s->status, sizeof(s->status), "%s", "REGIAO NAO DETECTADA"); }
+        free(buf); return;
     }
-    if (foundOff >= 0) {
-        for (long off = start; off + 4 <= sz; off++) { if (readLE32(buf + off) == foundVal) { copies++; } }
-        if (copies > MONEY_MAX_COPIES) {
-            /* Valor repetido demais: provavel falso positivo, nao editar. */
-            s->moneyFound = 0; s->moneyCopies = copies;
-            snprintf(s->status, sizeof(s->status), "%s", "DINH. SUSPEITO");
-        } else {
-            s->money = foundVal; s->moneyOffset = foundOff; s->moneyFound = 1; s->moneyCopies = copies; snprintf(s->status, sizeof(s->status), "%s", "OK");
-        }
-    } else { s->moneyFound = 0; snprintf(s->status, sizeof(s->status), "%s", "DINH. NAO ACHADO"); }
+    /* CRC16-XMODEM dos Miis: so CONFERENCIA aqui. O reparo acontece
+     * dentro do Adicionar Tudo, depois do backup (nunca editamos
+     * Miis, entao um CRC quebrado aqui significa que o save ja veio
+     * quebrado de outro lugar). Verdade de campo: 2/2 Miis do .bak
+     * real batem. */
+    const TlRegionInfo *ri = tl_region_info(s->region);
+    s->miiBroken = tl_count_mii_crc_broken(buf, sz, ri, &s->miiChecked);
+    if (s->money == (u32)MONEY_MAX_CENTS) { snprintf(s->status, sizeof(s->status), "%s", "JA NO MAX"); }
+    else { snprintf(s->status, sizeof(s->status), "%s", "OK"); }
     free(buf);
 }
 static void refreshAllMoney(void) { for (int i = 0; i < saveCount; i++) { readMoneyFor(&saves[i]); } }
@@ -311,21 +373,24 @@ static int doBackup(SaveInfo *s) {
 /* alreadyBackedUp = 1 quando o chamador ja fez o backup desta operacao
  * (o doAddAll faz UM unico backup no inicio e repassa a flag, para o
  * .bak original nao ser sobrescrito no meio do "Adicionar Tudo").
+ * V4.4: escreve o dinheiro MAX num UNICO lugar — o offset detectado
+ * por regiao/conteudo (s->moneyOffset). A V4.3 escrevia em TODAS as
+ * copias do valor achado nos ultimos 128 KB: com o valor errado (14)
+ * isso nukearia 0x1E4C83 com 99.999.999. Nunca mais.
  * Retornos: 0 ok; 1 dinheiro ja estava no MAX; -2 dinheiro nao achado;
  * -3 falhou o backup (so quando alreadyBackedUp == 0); -4 nao abriu;
  * -5 sem memoria; -6 erro ao ler; -7 erro ao escrever; -8 verificacao
  * falhou, backup restaurado; -9 falhou E nao consegui restaurar. */
 static int editMoney(SaveInfo *s, int alreadyBackedUp) {
-    if (s->moneyFound == 0) { return -2; }
+    if ((s->moneyFound == 0) || (s->moneyOffset < 0)) { return -2; }
     if (s->money == (u32)MONEY_MAX_CENTS) { return 1; }
     if (alreadyBackedUp == 0) { if (doBackup(s) == 0) { return -3; } }
     FILE *f = fopen(s->file, "r+b"); if (!f) { return -4; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (s->moneyOffset + 4 > sz) { fclose(f); return -2; }
     unsigned char *buf = (unsigned char*)malloc((size_t)sz); if (!buf) { fclose(f); return -5; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return -6; }
-    u32 old = s->money; int changed = 0; long start = (sz > 131072) ? (sz - 131072) : 0;
-    for (long off = start; off + 4 <= sz; off++) { if (readLE32(buf + off) == old) { writeLE32(buf + off, (u32)MONEY_MAX_CENTS); changed++; } }
-    if ((changed == 0) && (s->moneyOffset >= 0)) { writeLE32(buf + s->moneyOffset, (u32)MONEY_MAX_CENTS); changed = 1; }
+    writeLE32(buf + s->moneyOffset, (u32)MONEY_MAX_CENTS);
     fseek(f, 0, SEEK_SET);
     if (fwrite(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return -7; }
     fclose(f); free(buf); readMoneyFor(s);
@@ -336,19 +401,108 @@ static int editMoney(SaveInfo *s, int alreadyBackedUp) {
     if (restoreBackupFile(s)) { readMoneyFor(s); return -8; }
     return -9;
 }
-/* --- "Adicionar Tudo" da V2, com as correcoes da revisao da V2 --- */
-/* Preenche a faixa [start, end] com val, mas so nos bytes que sao 0xFD
- * (item nao obtido) ou 0x00 (vazio). Retorna quantos bytes foram
- * alterados. Essa regra e o que torna a escrita conservadora: ela nunca
- * sobrescreve um dado que ja tenha outro valor. */
-static int fillRange(unsigned char *data, long size, long start, long end, unsigned char val) {
-    if (start < 0) { start = 0; }
-    if (end >= size) { end = size - 1; }
+/* --- "Adicionar Tudo" da V2, com as correcoes da revisao da V2 e da V4.4 --- */
+static long countValueInRange(unsigned char *data, long size, long start, long end, unsigned char val);
+/* Aplica todas as escritas do "Adicionar Tudo" no buffer, usando a
+ * tabela da regiao detectada. Retorna quantos bytes mudaram. Regras:
+ * - roupas/chapeus: so cores validas da tabela (tl_fill_colors);
+ * - comidas/goods: 99; interiores/tesouros: 85;
+ * - comidas especiais: janela de 49 bytes pulando o byte +1;
+ * - NUNCA escreve 0xFF, nunca sai da tabela exata, nunca toca no
+ *   cabecalho 0x00-0x2F (a V2 escrevia la — uma das causas da
+ *   corrupcao no teste real de 23:08; o cabecalho tem bytes 0x00 e
+ *   ate um possivel checksum/timestamp em 0x10-0x13). */
+static int applyAddAllToBuffer(unsigned char *data, long size, const TlRegionInfo *reg) {
     int changed = 0;
-    for (long i = start; i <= end; i++) {
-        if (data[i] == 0xFD || data[i] == 0x00) { data[i] = val; changed++; }
-    }
+    changed += tl_fill_colors(data, size, reg->clothesBase, reg->clothesCount, reg->clothesColors, 0x63);
+    changed += tl_fill_colors(data, size, reg->hatsBase, reg->hatsSlots, reg->hatsColors, 0x63);
+    changed += tl_fill_range_1byte(data, size, reg->interiorsBase, reg->interiorsCount, 0x55);
+    changed += tl_fill_range_1byte(data, size, reg->foodsBase, reg->foodsCount, 0x63);
+    changed += tl_fill_range_1byte(data, size, reg->goodsBase, reg->goodsCount, 0x63);
+    changed += tl_fill_range_1byte(data, size, reg->treasuresBase, reg->treasuresCount, 0x55);
+    changed += tl_fill_special_foods(data, size, reg->specialBase, 0x63);
     return changed;
+}
+/* Conta quantos bytes das faixas da regiao ja estao com os valores
+ * esperados do Adicionar Tudo (0x63 nas faixas de 99, 0x55 nas de
+ * 85). Usado na verificacao pos-escrita. */
+static long countAddAllValues(unsigned char *data, long size, const TlRegionInfo *reg) {
+    long got = 0;
+    for (int item = 0; item < reg->clothesCount; item++) {
+        int valid = (reg->clothesColors != NULL) ? (int)reg->clothesColors[item] : 8;
+        if (valid <= 0) { continue; }
+        if (valid > 8) { valid = 8; }
+        for (int c = 0; c < valid; c++) {
+            long off = reg->clothesBase + (long)item * 8 + c;
+            if ((off >= 0) && (off < size) && (data[off] == 0x63)) { got++; }
+        }
+    }
+    for (int item = 0; item < reg->hatsSlots; item++) {
+        int valid = (reg->hatsColors != NULL) ? (int)reg->hatsColors[item] : 8;
+        if (valid <= 0) { continue; }
+        if (valid > 8) { valid = 8; }
+        for (int c = 0; c < valid; c++) {
+            long off = reg->hatsBase + (long)item * 8 + c;
+            if ((off >= 0) && (off < size) && (data[off] == 0x63)) { got++; }
+        }
+    }
+    got += countValueInRange(data, size, reg->interiorsBase, reg->interiorsBase + reg->interiorsCount - 1, 0x55);
+    got += countValueInRange(data, size, reg->foodsBase, reg->foodsBase + reg->foodsCount - 1, 0x63);
+    got += countValueInRange(data, size, reg->goodsBase, reg->goodsBase + reg->goodsCount - 1, 0x63);
+    got += countValueInRange(data, size, reg->treasuresBase, reg->treasuresBase + reg->treasuresCount - 1, 0x55);
+    for (long i = 0; i < 49; i++) {
+        if (i == 1) { continue; }
+        long off = reg->specialBase + i;
+        if ((off >= 0) && (off < size) && (data[off] == 0x63)) { got++; }
+    }
+    return got;
+}
+/* Validacao pre-escrita (vale para savedataArc E para saves genericos
+ * do Checkpoint): o dinheiro no offset detectado tem que ser plausivel
+ * e as faixas de itens da regiao tem que ser, em boa parte, bytes
+ * 0xFD/0x00. Num arquivo de formato diferente esses offsets teriam
+ * dados aleatorios (~0,8% de 0xFD/0x00 ao acaso, contra 5% exigidos
+ * aqui). Se falhar, NADA e escrito. */
+static int layoutLooksLikeRegion(unsigned char *data, long size, const TlRegionInfo *reg, long moneyOff) {
+    if ((moneyOff < 0) || (moneyOff + 4 > size)) { return 0; }
+    u32 v = readLE32(data + moneyOff);
+    if ((v == 0) || (v > (u32)MONEY_MAX_CENTS)) { return 0; }
+    long total = 0, good = 0;
+    const long ones[][2] = {
+        { reg->interiorsBase, reg->interiorsCount },
+        { reg->foodsBase, reg->foodsCount },
+        { reg->goodsBase, reg->goodsCount },
+        { reg->treasuresBase, reg->treasuresCount },
+    };
+    for (int k = 0; k < 4; k++) {
+        for (long i = 0; i < ones[k][1]; i++) {
+            long off = ones[k][0] + i;
+            if ((off < 0) || (off >= size)) { continue; }
+            total++;
+            if ((data[off] == 0xFD) || (data[off] == 0x00)) { good++; }
+        }
+    }
+    const long spans[][2] = {
+        { reg->clothesBase, (long)reg->clothesCount * 8 },
+        { reg->hatsBase, (long)reg->hatsSlots * 8 },
+    };
+    for (int k = 0; k < 2; k++) {
+        for (long i = 0; i < spans[k][1]; i++) {
+            long off = spans[k][0] + i;
+            if ((off < 0) || (off >= size)) { continue; }
+            total++;
+            if ((data[off] == 0xFD) || (data[off] == 0x00)) { good++; }
+        }
+    }
+    for (long i = 0; i < 49; i++) {
+        if (i == 1) { continue; }
+        long off = reg->specialBase + i;
+        if ((off < 0) || (off >= size)) { continue; }
+        total++;
+        if ((data[off] == 0xFD) || (data[off] == 0x00)) { good++; }
+    }
+    if (total == 0) { return 0; }
+    return (good >= 50) && (good * 20 >= total);
 }
 static long countValueInRange(unsigned char *data, long size, long start, long end, unsigned char val) {
     if (start < 0) { start = 0; }
@@ -360,55 +514,46 @@ static long countValueInRange(unsigned char *data, long size, long start, long e
 /* Retornos: 0 ok; 1 nada a preencher (ja estava tudo no maximo);
  * -1 nao e savedataArc.txt; -2 falhou o backup (nao editei);
  * -3 arquivo pequeno/demais, nao abriu ou nao leu; -4 verificacao falhou,
- * backup restaurado; -5 verificacao falhou e nao consegui restaurar. */
+ * backup restaurado; -5 verificacao falhou e nao consegui restaurar;
+ * -10 regiao/offset nao confirmado ou layout nao confere (nao editei). */
 static int addAllForSave(SaveInfo *s) {
     if (strstr(s->file, "savedataArc") == NULL) { return -1; }
+    if ((s->region == TL_REGION_UNKNOWN) || (s->moneyFound == 0) || (s->moneyOffset < 0)) { return -10; }
+    const TlRegionInfo *reg = tl_region_info(s->region);
     if (doBackup(s) == 0) { return -2; }
     FILE *f = fopen(s->file, "r+b"); if (!f) { return -3; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz <= (long)(ADDALL_MONEY_OFFSET + 4)) { fclose(f); return -3; }
+    if (s->moneyOffset + 4 > sz) { fclose(f); return -3; }
     unsigned char *data = (unsigned char*)malloc((size_t)sz); if (!data) { fclose(f); return -3; }
     if (fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
-    /* Dinheiro maximo no offset fixo da V2.
-     * A escrita que a V2 fazia em 0x1C (4 bytes 0x7F 0x96 0x98 0x00 =
-     * 9.999.999) foi REMOVIDA na revisao da V4.3: nenhum material
-     * consultado (GBAtemp/Brion, guias de save) confirma o que e o campo
-     * em 0x1C, e 0x1C fica DENTRO da faixa de itens (0x00-0x2F), onde
-     * valores acima de 0x63 fazem o jogo considerar o save corrompido
-     * (o 0x7F ja passaria disso). O valor 9.999.999 e o teto de ouro do
-     * jogo novo de Switch ("Living the Dream"), nao do Tomodachi de 3DS,
-     * cujo dinheiro maximo e 99.999.999 cents no offset 0x1E4BB8. */
-    data[ADDALL_MONEY_OFFSET] = 0xFF; data[ADDALL_MONEY_OFFSET + 1] = 0xE0;
-    data[ADDALL_MONEY_OFFSET + 2] = 0xF5; data[ADDALL_MONEY_OFFSET + 3] = 0x05;
-    /* Faixas da V2 (pesquisa GBAtemp/Brion, citada no codigo da V2). */
-    int changed = 0;
-    changed += fillRange(data, sz, 0x30, 0xE27, 0x63);   /* Roupas / Conjuntos / Acessorios = 99 */
-    changed += fillRange(data, sz, 0x17F0, 0x18D6, 0x63); /* Comidas = 99 */
-    changed += fillRange(data, sz, 0x1A14, 0x1A44, 0x63); /* Comidas Especiais = 99 */
-    changed += fillRange(data, sz, 0x1760, 0x17E0, 0x55); /* Interiores = 85 */
-    changed += fillRange(data, sz, 0x18F0, 0x19A7, 0x55); /* Tesouros / Presentes = 85 */
-    changed += fillRange(data, sz, 0x00, 0x2F, 0x63);     /* Itens = 99 */
+    /* Validacao de layout ANTES de escrever qualquer coisa. A V4.3 so
+     * validava no caminho generico; o caminho savedataArc escrevia
+     * direto — foi assim que o save US foi corrompido em 23:08. */
+    if (layoutLooksLikeRegion(data, sz, reg, s->moneyOffset) == 0) { free(data); fclose(f); return -10; }
+    /* Dinheiro maximo no offset DETECTADO (US 0x1E4BB8 — confirmado no
+     * .bak real: 9170 unico no arquivo). A escrita que a V2 fazia em
+     * 0x1C continua REMOVIDA (ver comentario antigo: 0x1C fica dentro
+     * da faixa de itens e 0x7F > 0x63 corrompe). */
+    writeLE32(data + s->moneyOffset, (u32)MONEY_MAX_CENTS);
+    int changed = applyAddAllToBuffer(data, sz, reg);
+    /* CRC16-XMODEM dos Miis: nosso editor nao toca em Miis, mas se
+     * algum CRC ja estava quebrado, repara aqui (depois do backup, no
+     * mesmo buffer). */
+    tl_repair_mii_crc(data, sz, reg);
     fseek(f, 0, SEEK_SET);
     if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
     fclose(f); free(data);
-    /* Verificacao: reler o dinheiro no offset fixo E conferir as faixas
-     * de itens (0x63 nas faixas de 99, 0x55 nas de 85). Antes so o
-     * dinheiro era conferido. Se nada foi preenchido (changed == 0), a
-     * verificacao passa do mesmo jeito: nao havia nada para adicionar. */
+    /* Verificacao: reler o dinheiro no offset detectado E conferir as
+     * faixas de itens da regiao (0x63 nas faixas de 99, 0x55 nas de
+     * 85). Se nada foi preenchido (changed == 0), a verificacao passa
+     * do mesmo jeito: nao havia nada para adicionar. */
     FILE *vf = fopen(s->file, "rb"); if (!vf) { return -5; }
     unsigned char *chk = (unsigned char*)malloc((size_t)sz); if (!chk) { fclose(vf); return -5; }
     int ok = 0;
     if (fread(chk, 1, (size_t)sz, vf) == (size_t)sz) {
-        ok = (chk[ADDALL_MONEY_OFFSET] == 0xFF && chk[ADDALL_MONEY_OFFSET + 1] == 0xE0 &&
-              chk[ADDALL_MONEY_OFFSET + 2] == 0xF5 && chk[ADDALL_MONEY_OFFSET + 3] == 0x05);
+        ok = (readLE32(chk + s->moneyOffset) == (u32)MONEY_MAX_CENTS);
         if (ok != 0) {
-            long got = 0;
-            got += countValueInRange(chk, sz, 0x30, 0xE27, 0x63);
-            got += countValueInRange(chk, sz, 0x17F0, 0x18D6, 0x63);
-            got += countValueInRange(chk, sz, 0x1A14, 0x1A44, 0x63);
-            got += countValueInRange(chk, sz, 0x1760, 0x17E0, 0x55);
-            got += countValueInRange(chk, sz, 0x18F0, 0x19A7, 0x55);
-            got += countValueInRange(chk, sz, 0x00, 0x2F, 0x63);
+            long got = countAddAllValues(chk, sz, reg);
             ok = (changed == 0) || (got > 0);
         }
     }
@@ -418,62 +563,33 @@ static int addAllForSave(SaveInfo *s) {
     return -5;
 }
 /* --- "Adicionar Tudo" em saves do Checkpoint que NAO sao savedataArc --- */
-/* As faixas e o offset fixo da V2 foram feitos para o savedataArc.txt.
- * Num save do Checkpoint com outro nome, o layout PODE ser o mesmo (o
+/* Aplica so as faixas de itens da regiao detectada num save que nao e
+ * savedataArc. O dinheiro ja foi tratado antes por editMoney. As
+ * faixas e o offset da V2 foram feitos para o savedataArc.txt; num
+ * save do Checkpoint com outro nome, o layout PODE ser o mesmo (o
  * arquivo principal do save tem o mesmo formato), mas nao ha garantia.
- * Por isso, antes de escrever qualquer coisa, este teste verifica se o
- * arquivo "parece" um savedataArc: o dinheiro no offset fixo tem que
- * ser um valor plausivel, e as faixas de itens tem que ser, em boa
- * parte, bytes 0xFD/0x00 (num arquivo de formato diferente esses
- * offsets teriam dados aleatorios, e 0xFD/0x00 seriam rarissimos:
- * ~0,8% ao acaso, contra 5% exigidos aqui). Se o teste falhar, NADA
- * e escrito. Mesmo assim, nao ha garantia de 100%: teste primeiro num
- * save descartavel, com backup do Checkpoint.
- * O limite de 5% (antes 10%) e um meio-termo: dados aleatorios tem
- * ~0,8% de bytes 0xFD/0x00, entao 5% ainda da ~6x de margem contra um
- * arquivo de formato errado, mas um save quase completo (95% dos itens
- * ja obtidos) ainda passa. Um save 100% completo pode recusar — nesse
- * caso nao ha nada para adicionar mesmo, e a recusa e segura (o app
- * avisa em vez de escrever). */
-static int layoutLooksLikeSavedataArc(unsigned char *data, long size) {
-    if (size <= (long)(ADDALL_MONEY_OFFSET + 4)) { return 0; }
-    u32 v = readLE32(data + ADDALL_MONEY_OFFSET);
-    if ((v == 0) || (v > (u32)MONEY_MAX_CENTS)) { return 0; }
-    static const long ranges[][2] = { {0x30, 0xE27}, {0x17F0, 0x18D6}, {0x1A14, 0x1A44}, {0x1760, 0x17E0}, {0x18F0, 0x19A7}, {0x00, 0x2F} };
-    long total = 0, good = 0;
-    for (int k = 0; k < 6; k++) {
-        for (long i = ranges[k][0]; i <= ranges[k][1] && i < size; i++) {
-            total++;
-            if (data[i] == 0xFD || data[i] == 0x00) { good++; }
-        }
-    }
-    if (total == 0) { return 0; }
-    return (good >= 50) && (good * 20 >= total);
-}
-/* Aplica so as faixas de itens da V2 (roupas/conjuntos/acessorios,
- * comidas, comidas especiais, interiores, tesouros/presentes, itens) num
- * save que nao e savedataArc. O dinheiro ja foi tratado antes por
- * editMoney. Retornos: 0 ok; 1 nada a preencher (ja estava tudo no
- * maximo); -10 layout nao confere (nao editei nada);
+ * Por isso, antes de escrever qualquer coisa, a validacao de layout
+ * (layoutLooksLikeRegion) verifica se o arquivo "parece" um save da
+ * regiao detectada. Se falhar, NADA e escrito. Mesmo assim, nao ha
+ * garantia de 100%: teste primeiro num save descartavel, com backup
+ * do Checkpoint. Retornos: 0 ok; 1 nada a preencher (ja estava tudo
+ * no maximo); -10 layout/regiao nao confere (nao editei nada);
  * -2 falhou o backup (nao editei, so quando alreadyBackedUp == 0);
  * -3 nao abriu/nao leu (nao editei); -11 verificacao falhou, backup
  * restaurado; -12 verificacao falhou e nao consegui restaurar.
  * alreadyBackedUp = 1 quando o chamador (doAddAll) ja fez o backup. */
 static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
+    if ((s->region == TL_REGION_UNKNOWN) || (s->moneyFound == 0) || (s->moneyOffset < 0)) { return -10; }
+    const TlRegionInfo *reg = tl_region_info(s->region);
     if (alreadyBackedUp == 0) { if (doBackup(s) == 0) { return -2; } }
     FILE *f = fopen(s->file, "r+b"); if (!f) { return -3; }
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    if (sz <= (long)(ADDALL_MONEY_OFFSET + 4)) { fclose(f); return -3; }
+    if (s->moneyOffset + 4 > sz) { fclose(f); return -3; }
     unsigned char *data = (unsigned char*)malloc((size_t)sz); if (!data) { fclose(f); return -3; }
     if (fread(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
-    if (layoutLooksLikeSavedataArc(data, sz) == 0) { free(data); fclose(f); return -10; }
-    int changed = 0;
-    changed += fillRange(data, sz, 0x30, 0xE27, 0x63);   /* Roupas / Conjuntos / Acessorios = 99 */
-    changed += fillRange(data, sz, 0x17F0, 0x18D6, 0x63); /* Comidas = 99 */
-    changed += fillRange(data, sz, 0x1A14, 0x1A44, 0x63); /* Comidas Especiais = 99 */
-    changed += fillRange(data, sz, 0x1760, 0x17E0, 0x55); /* Interiores = 85 */
-    changed += fillRange(data, sz, 0x18F0, 0x19A7, 0x55); /* Tesouros / Presentes = 85 */
-    changed += fillRange(data, sz, 0x00, 0x2F, 0x63);     /* Itens = 99 */
+    if (layoutLooksLikeRegion(data, sz, reg, s->moneyOffset) == 0) { free(data); fclose(f); return -10; }
+    int changed = applyAddAllToBuffer(data, sz, reg);
+    tl_repair_mii_crc(data, sz, reg);
     fseek(f, 0, SEEK_SET);
     if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
     fclose(f); free(data);
@@ -484,13 +600,7 @@ static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
     unsigned char *chk = (unsigned char*)malloc((size_t)sz); if (!chk) { fclose(vf); return -12; }
     int ok = 0;
     if (fread(chk, 1, (size_t)sz, vf) == (size_t)sz) {
-        long got = 0;
-        got += countValueInRange(chk, sz, 0x30, 0xE27, 0x63);
-        got += countValueInRange(chk, sz, 0x17F0, 0x18D6, 0x63);
-        got += countValueInRange(chk, sz, 0x1A14, 0x1A44, 0x63);
-        got += countValueInRange(chk, sz, 0x1760, 0x17E0, 0x55);
-        got += countValueInRange(chk, sz, 0x18F0, 0x19A7, 0x55);
-        got += countValueInRange(chk, sz, 0x00, 0x2F, 0x63);
+        long got = countAddAllValues(chk, sz, reg);
         ok = (changed == 0) || (got > 0);
     }
     free(chk); fclose(vf);
@@ -499,9 +609,9 @@ static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
     return -12;
 }
 /* "Adicionar Tudo" da tecla A (e do SELECT, que continua como atalho).
- * savedataArc.txt: usa os offsets fixos da V2 (addAllForSave, como na
- * V4.2). Outro save do Checkpoint: dinheiro pela busca (editMoney) e
- * itens pelos offsets da V2 com verificacao de layout
+ * savedataArc.txt: usa os offsets da regiao detectada (addAllForSave).
+ * Outro save do Checkpoint: dinheiro no offset detectado (editMoney)
+ * e itens pelos offsets da regiao com verificacao de layout
  * (addItemsGeneric). O backup e feito UMA UNICA VEZ no inicio deste
  * caminho (as duas funcoes recebem alreadyBackedUp=1 e nao fazem backup
  * proprio): antes, cada uma fazia o seu, e o segundo backup
@@ -513,7 +623,8 @@ static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
  * restaurado; -9 falhou e NAO restaurou o .bak; -11 itens falharam,
  * backup restaurado; -12 itens falharam e NAO restaurou o .bak;
  * -13 sem memoria ao editar o dinheiro; -14 erro ao ler o save
- * (dinheiro); -15 erro ao escrever o save (dinheiro). */
+ * (dinheiro); -15 erro ao escrever o save (dinheiro);
+ * -16 regiao/offset nao confirmado ou layout nao confere (nao editei). */
 static int doAddAll(SaveInfo *s) {
     if (strstr(s->file, "savedataArc") != NULL) {
         int r = addAllForSave(s);
@@ -524,6 +635,7 @@ static int doAddAll(SaveInfo *s) {
         if (r == -3) { return -4; }
         if (r == -4) { return -8; }
         if (r == -5) { return -9; }
+        if (r == -10) { return -16; }
         return -4;
     }
     if (doBackup(s) == 0) { return -3; }
@@ -565,7 +677,7 @@ static void drawTextLine(const char *text, float x, float y, u32 color) {
  * do painel. */
 static void buildTopLines(void) {
     topLineCount = 0;
-    addLine(topLines, &topLineCount, COL_BLUE, "Tomodachi Life - Save Editor V4.3");
+    addLine(topLines, &topLineCount, COL_BLUE, "Tomodachi Life - Save Editor V4.4");
     addLine(topLines, &topLineCount, COL_BLUE, "Aperte A pra adicionar tudo no save selecionado.");
     addLine(topLines, &topLineCount, COL_BLUE, "Cima/Baixo: escolher o save");
     addLine(topLines, &topLineCount, COL_BLUE, "A (2x): Adicionar Tudo | Y: restaurar .bak");
@@ -620,16 +732,32 @@ static void buildBotLines(void) {
         char nameT[36]; truncLine(nameT, s->name, 32);
         addLine(botLines, &botLineCount, COL_CLOUD, "Nome: %s", nameT);
         addLine(botLines, &botLineCount, COL_CLOUD, "Tamanho: %ld KB", (long)(s->size / 1024));
+        if (s->region != TL_REGION_UNKNOWN) {
+            const TlRegionInfo *ri = tl_region_info(s->region);
+            addLine(botLines, &botLineCount, COL_YELLOW, "Regiao: %s (%s)%s", ri->name, s->regionSrc, (s->regionManual != 0) ? " manual" : "");
+            if (s->islandName[0] != '\0') {
+                addLine(botLines, &botLineCount, COL_CLOUD, "Ilha: %s", s->islandName);
+            }
+        } else {
+            addLine(botLines, &botLineCount, COL_RED, "Regiao: nao detectada");
+        }
         if (s->moneyFound != 0) {
-            addLine(botLines, &botLineCount, COL_CLOUD, "Dinheiro: %u cents", (unsigned int)s->money);
+            addLine(botLines, &botLineCount, COL_CLOUD, "Dinheiro: %u cents (0x%lX)", (unsigned int)s->money, (unsigned long)s->moneyOffset);
             if (s->money == (u32)MONEY_MAX_CENTS) {
-                addLine(botLines, &botLineCount, COL_GREEN, "Copias: %d | Status: JA NO MAX!", (int)s->moneyCopies);
+                addLine(botLines, &botLineCount, COL_GREEN, "Status: JA NO MAX!");
             } else {
-                addLine(botLines, &botLineCount, COL_CLOUD, "Copias: %d | Status: %s", (int)s->moneyCopies, s->status);
+                addLine(botLines, &botLineCount, COL_CLOUD, "Status: %s", s->status);
             }
         } else {
             addLine(botLines, &botLineCount, COL_RED, "Dinheiro: nao achado");
             addLine(botLines, &botLineCount, COL_RED, "Status: %s", s->status);
+        }
+        if (s->miiChecked > 0) {
+            if (s->miiBroken > 0) {
+                addLine(botLines, &botLineCount, COL_RED, "Mii CRC: %d ok, %d quebrado!", s->miiChecked - s->miiBroken, s->miiBroken);
+            } else {
+                addLine(botLines, &botLineCount, COL_GREEN, "Mii CRC: %d ok", s->miiChecked);
+            }
         }
         char fileT[40]; truncLine(fileT, s->file, 30);
         addLine(botLines, &botLineCount, COL_GRAY, "Arq: %s", fileT);
@@ -654,8 +782,8 @@ static void buildBotLines(void) {
             }
         }
     }
-    addLine(botLines, &botLineCount, COL_SUN, "Aviso: sem recalculo de checksum.");
-    addLine(botLines, &botLineCount, COL_SUN, "Se o jogo recusar, Y restaura .bak");
+    addLine(botLines, &botLineCount, COL_SUN, "Confira a regiao! Errada corrompe o save.");
+    addLine(botLines, &botLineCount, COL_SUN, "L/R troca regiao | Y restaura .bak");
 }
 static void drawUI(void) {
     buildTopLines();
@@ -711,7 +839,31 @@ static void pressAddAll(void) {
     else if (r == -13) { setMsg("Sem memoria pra editar.", COL_RED); }
     else if (r == -14) { setMsg("Erro ao ler o save.", COL_RED); }
     else if (r == -15) { setMsg("Erro ao escrever no save.", COL_RED); }
+    else if (r == -16) { setMsg("Regiao/layout nao confere.\nNao editei.", COL_RED); }
     else { setMsg("Erro em Adicionar Tudo. Veja .bak", COL_RED); }
+}
+/* L/R: troca manual da regiao do save selecionado (US -> EU -> JP ->
+ * KR -> US). A deteccao automatica (titulo/tamanho/conteudo) continua
+ * valendo para os outros saves; o manual so vale para este save ate
+ * a lista ser atualizada com X. Depois de trocar, o dinheiro e lido
+ * de novo no offset da nova regiao. */
+static void cycleRegion(int dir) {
+    if (saveCount == 0) { setMsg("Sem save pra trocar regiao.", COL_RED); return; }
+    SaveInfo *s = &saves[selected];
+    int r = (s->region == TL_REGION_UNKNOWN) ? TL_REGION_US : s->region;
+    r = (r + dir + 4) % 4;
+    s->region = r; s->regionManual = 1;
+    needConfirmAddAll = 0; needConfirmExit = 0;
+    readMoneyFor(s);
+    const TlRegionInfo *ri = tl_region_info(r);
+    char tmp[128];
+    if (s->moneyFound != 0) {
+        snprintf(tmp, sizeof(tmp), "Regiao manual: %s. Dinheiro %u cents.", ri->name, (unsigned int)s->money);
+        setMsg(tmp, COL_LEAF);
+    } else {
+        snprintf(tmp, sizeof(tmp), "Regiao manual: %s. Nao confirmei offset!", ri->name);
+        setMsg(tmp, COL_RED);
+    }
 }
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -736,13 +888,15 @@ int main(int argc, char **argv) {
      * e expressao constante): atribui aqui, antes do primeiro uso. */
     msgColor = COL_GREEN;
     scanSaves(); refreshAllMoney();
-    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.3 pronta. Escolha um save.", COL_LEAF); }
+    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.4 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
     while (aptMainLoop()) {
         hidScanInput(); u32 kDown = hidKeysDown(); int acted = 0;
         if ((kDown & KEY_DUP) != 0) { if (saveCount > 0) { selected = (selected + saveCount - 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
         if ((kDown & KEY_DDOWN) != 0) { if (saveCount > 0) { selected = (selected + 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
         if ((kDown & KEY_X) != 0) { scanSaves(); refreshAllMoney(); setMsg("Lista atualizada.", COL_SKY); needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_L) != 0) { cycleRegion(-1); acted = 1; }
+        if ((kDown & KEY_R) != 0) { cycleRegion(1); acted = 1; }
         if ((kDown & KEY_A) != 0) { pressAddAll(); acted = 1; }
         else if ((kDown & KEY_SELECT) != 0) { pressAddAll(); acted = 1; }
         if ((kDown & KEY_B) != 0) {
