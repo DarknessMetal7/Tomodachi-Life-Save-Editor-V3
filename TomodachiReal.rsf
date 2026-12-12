@@ -66,3 +66,10 @@ AccessControlInfo:
     - gsp::Gpu
     - hid:USER
     - ldr:ro
+    - dsp::DSP
+
+# BGM embutida (2026-12-12): o makerom monta o RomFS sozinho a
+# partir deste diretorio (IVFC correto). NUNCA passe romfs.bin do
+# mkromfs3ds no -romfs (RomFS nu, sem IVFC: makerom rejeita).
+RomFs:
+  RootPath: romfs

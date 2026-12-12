@@ -13,6 +13,10 @@ TARGET := TomodachiLifeSaveEditor
 BUILD := build
 SOURCES := source
 DATA := data
+# BGM embutida (2026-12-12): romfs/bgm.wav (22050 Hz mono) vai no
+# .3dsx pelo 3dsxtool (--romfs abaixo) e no .cia pelo makerom
+# (RSF RomFs.RootPath). Ver source/bgm.c.
+ROMFS := romfs
 GRAPHICS := gfx
 GFXBUILD := $(BUILD)
 # GFXBUILD = $(BUILD): as imagens convertidas (.t3x) vao para a pasta de
@@ -91,6 +95,9 @@ endif
 
 ifeq ($(strip $(NO_SMDH)),)
 export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
+endif
+ifneq ($(strip $(ROMFS)),)
+export _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
 endif
 
 .PHONY: all clean

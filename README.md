@@ -12,6 +12,12 @@ Nova versão visual no modelo da Pokédex/Terraria (Opção A): **grade de toque
 
 Controles novos: **Esquerda/Direita** navega na grade e a **tela de baixo responde ao toque**. Todo o resto foi preservado: **Cima/Baixo** escolhe o save, **L/R** troca a região (segurança — não virou rolagem de grade), **A/SELECT** Adicionar Tudo com confirmação dupla, **Y** restaura o `.bak`, **X** atualiza, **B** sai, **START** minimiza. Tema: fundos de praia da ilha mantidos, com painéis e grade no preto+roxo da família; banner/ícone finais intocados. Ícones gerados por `tools/gerar_icones.py` e embutidos no atlas `gfx/sprites.t3s` (índices 2..9) — nada para copiar ao SD.
 
+## Som — BGM do menu + som do banner (2026-12-12)
+
+- **Música de fundo no menu:** praia havaiana criada por nós (`romfs/bgm.wav`, 22050 Hz mono, ~21 s) em **loop via NDSP** (`source/bgm.c`), embutida no `.3dsx`/`.cia` pelo romfs — nada para copiar ao SD. Pausa ao minimizar com START e volta ao reabrir. Se o DSP não estiver disponível (ex.: sem `dspfirm.cdc`), o app abre normal, só sem música.
+- **Som do banner:** `banner.wav` na raiz (22050 Hz mono, 2,8 s) entra no `bannertool makebanner` do build — toca no menu HOME com o `.cia` instalado (não pelo `.3dsx`).
+- **Lógica de save intocada:** nenhuma função de edição mudou; `region_data.h` byte a byte igual e o `main.c` só ganhou as chamadas de ligar/pausar/desligar a música.
+
 ## V4.3 — fundos personalizados e nova interface
 
 - **Tema de praia:** a `top.png` da V2 (cena de praia com os personagens) é o fundo da **tela de cima**; a `bottom.png` nova é um fundo de **praia** (céu, sol, mar, areia e palmeiras) na **tela de baixo** — **sem o círculo branco e sem nenhum texto** (o círculo com "Adicionar Tudo" era desenhado dentro da `bottom.png` da V2 e foi removido).
