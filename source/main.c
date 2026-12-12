@@ -661,152 +661,190 @@ static int doAddAll(SaveInfo *s) {
     if (ri == -12) { return -12; }
     return -4;
 }
-/* Desenha uma linha de texto (C2D_DrawText usa o Y como linha de base
- * da fonte, nao o topo: o chamador passa a base = topo + 13, na
- * escala 0.5). O painel escuro atras do texto e desenhado em drawUI. */
-static void drawTextLine(const char *text, float x, float y, u32 color) {
+/* --- Menu ilustrado V4.5 (grade de categorias, modelo Opcao A) ---
+ * SO a camada visual mudou: a logica de save da V4.4 (deteccao de
+ * regiao, offsets, cores validas, CRC16, backup .bak, Adicionar Tudo)
+ * continua exatamente a mesma. O editor nao edita item a item: a
+ * grade mostra as 8 categorias reais que o "Adicionar Tudo" preenche,
+ * com icone ilustrado desenhado por nos (gfx/icon_*.png, embutidos no
+ * atlas), categoria grande na tela de cima e botoes tocaveis embaixo.
+ * Controles preservados: Cima/Baixo escolhe o save, L/R troca a
+ * regiao (seguranca!), A/SELECT Adicionar Tudo com confirmacao dupla,
+ * Y restaura .bak, X atualiza, B sai, START minimiza. Novo: Esq/Dir
+ * navega na grade e a tela de baixo responde ao toque (categorias,
+ * setas de save e botoes). Sem busca/lupa: nao ha nomes de itens para
+ * buscar, as categorias sao os botoes. */
+#define CAT_COUNT 8
+static int catSel = 0;
+static C2D_Image imgCat[CAT_COUNT];
+static int catImgOk = 0;
+typedef struct { const char *name; const char *desc1; const char *desc2; } CatInfo;
+static const CatInfo CATS[CAT_COUNT] = {
+    { "Dinheiro",    "Dinheiro da ilha",        "no maximo." },
+    { "Roupas",      "Roupas e conjuntos,",     "so cores validas." },
+    { "Chapeus",     "Chapeus e acessorios",    "de cabeca." },
+    { "Comidas",     "Comidas da ilha",         "para os Miis." },
+    { "Especiais",   "Comidas especiais",       "da ilha." },
+    { "Interiores",  "Interiores dos",          "apartamentos." },
+    { "Tesouros",    "Tesouros e presentes",    "da ilha." },
+    { "Itens",       "Itens e goods",           "da ilha." },
+};
+/* Layout da tela de baixo (compartilhado com as imagens do resultado):
+ * barra de save y6..36, grade 4x2 em y58 (celula 72x62, vao 6),
+ * botoes y194..234. */
+#define TILE_X0 8
+#define TILE_Y0 58
+#define TILE_W 72
+#define TILE_H 62
+#define TILE_GAP 6
+static void drawTextS(const char *text, float x, float y, float scale, u32 color) {
     C2D_Text t;
     if (textBuf == NULL) { return; }
     C2D_TextBufClear(textBuf);
     C2D_TextParse(&t, textBuf, text);
     C2D_TextOptimize(&t);
-    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, 0.5f, 0.5f, color);
+    C2D_DrawText(&t, C2D_WithColor, x, y, 0.5f, scale, scale, color);
 }
-/* Tela de cima: instrucoes em AZUL + lista de saves (selecionado em
- * AMARELO, os outros em branco). O titulo da imagem fica visivel acima
- * do painel. */
-static void buildTopLines(void) {
-    topLineCount = 0;
-    addLine(topLines, &topLineCount, COL_BLUE, "Tomodachi Life - Save Editor V4.4");
-    addLine(topLines, &topLineCount, COL_BLUE, "Aperte A pra adicionar tudo no save selecionado.");
-    addLine(topLines, &topLineCount, COL_BLUE, "Cima/Baixo: escolher o save");
-    addLine(topLines, &topLineCount, COL_BLUE, "A (2x): Adicionar Tudo | Y: restaurar .bak");
-    addLine(topLines, &topLineCount, COL_BLUE, "B (2x): sair | START: voltar ao menu HOME");
-    addLine(topLines, &topLineCount, COL_BLUE, "Backup .bak automatico antes de editar.");
-    addLine(topLines, &topLineCount, COL_GRAY, "----------------------------------------");
-    if (saveCount == 0) {
-        addLine(topLines, &topLineCount, COL_RED, "NENHUM SAVE ACHADO!");
-        addLine(topLines, &topLineCount, COL_BLUE, "1. Abra o Checkpoint");
-        addLine(topLines, &topLineCount, COL_BLUE, "2. Faca backup do Tomodachi");
-        addLine(topLines, &topLineCount, COL_BLUE, "3. Aperte X pra atualizar");
-        addLine(topLines, &topLineCount, COL_GRAY, "Procurado em: 3ds/Checkpoint/saves/...");
-    } else {
-        /* Janela de rolagem: as linhas 0..7 sao instrucoes + "Saves:",
-         * e as linhas de save comecam no indice 8. Com UI_TOP_Y=64 e
-         * passo 15, a base da linha i e 77+15*i; na tela de 240 px cabem
-         * as linhas ate o indice 10 (base 227). Ou seja, cabem 3 saves
-         * (indices 8, 9 e 10); o 4o. ficaria com a base em 242, fora da
-         * tela. O selected fica sempre visivel e o cabecalho mostra a
-         * posicao (n/total) e as setas ^/v quando ha saves fora da
-         * janela. (ASCII ^/v de proposito: a interface usa so ASCII.) */
-        if (saveScroll > selected) { saveScroll = selected; }
-        if (saveScroll + 3 <= selected) { saveScroll = selected - 2; }
-        if (saveScroll < 0) { saveScroll = 0; }
-        int maxScroll = (saveCount > 3) ? (saveCount - 3) : 0;
-        if (saveScroll > maxScroll) { saveScroll = maxScroll; }
-        char hdr[64];
-        if (saveCount > 3) {
-            snprintf(hdr, sizeof(hdr), "Saves: %d/%d%s%s", selected + 1, saveCount,
-                     (saveScroll > 0) ? " ^" : "", (saveScroll + 3 < saveCount) ? " v" : "");
-        } else {
-            snprintf(hdr, sizeof(hdr), "Saves:");
-        }
-        addLine(topLines, &topLineCount, COL_BLUE, "%s", hdr);
-        for (int i = saveScroll; i < saveCount && i < saveScroll + 3; i++) {
-            SaveInfo *s = &saves[i]; char nameT[44]; truncLine(nameT, s->name, 40);
-            char mark = ' '; if (i == selected) { mark = '>'; }
-            addLine(topLines, &topLineCount, (i == selected) ? COL_YELLOW : COL_CLOUD, "%c [%d] %s", (int)mark, i + 1, nameT);
-        }
-    }
+static float textWidthS(const char *text, float scale) {
+    C2D_Text t; float w = 0.0f, h = 0.0f;
+    if (textBuf == NULL) { return 0.0f; }
+    C2D_TextBufClear(textBuf);
+    C2D_TextParse(&t, textBuf, text);
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    return w;
 }
-/* Tela de baixo: detalhes do save selecionado, status, mensagens de
- * operacao e avisos. */
-static void buildBotLines(void) {
-    botLineCount = 0;
-    addLine(botLines, &botLineCount, COL_CLOUD, "--- Save selecionado ---");
-    if (saveCount == 0) {
-        addLine(botLines, &botLineCount, COL_CLOUD, "Nenhum save selecionado.");
-        addLine(botLines, &botLineCount, COL_CLOUD, "Faca backup no Checkpoint e aperte X.");
-    } else {
-        SaveInfo *s = &saves[selected];
-        char nameT[36]; truncLine(nameT, s->name, 32);
-        addLine(botLines, &botLineCount, COL_CLOUD, "Nome: %s", nameT);
-        addLine(botLines, &botLineCount, COL_CLOUD, "Tamanho: %ld KB", (long)(s->size / 1024));
-        if (s->region != TL_REGION_UNKNOWN) {
-            const TlRegionInfo *ri = tl_region_info(s->region);
-            addLine(botLines, &botLineCount, COL_YELLOW, "Regiao: %s (%s)%s", ri->name, s->regionSrc, (s->regionManual != 0) ? " manual" : "");
-            if (s->islandName[0] != '\0') {
-                addLine(botLines, &botLineCount, COL_CLOUD, "Ilha: %s", s->islandName);
-            }
-        } else {
-            addLine(botLines, &botLineCount, COL_RED, "Regiao: nao detectada");
-        }
-        if (s->moneyFound != 0) {
-            addLine(botLines, &botLineCount, COL_CLOUD, "Dinheiro: %u cents (0x%lX)", (unsigned int)s->money, (unsigned long)s->moneyOffset);
-            if (s->money == (u32)MONEY_MAX_CENTS) {
-                addLine(botLines, &botLineCount, COL_GREEN, "Status: JA NO MAX!");
-            } else {
-                addLine(botLines, &botLineCount, COL_CLOUD, "Status: %s", s->status);
-            }
-        } else {
-            addLine(botLines, &botLineCount, COL_RED, "Dinheiro: nao achado");
-            addLine(botLines, &botLineCount, COL_RED, "Status: %s", s->status);
-        }
-        if (s->miiChecked > 0) {
-            if (s->miiBroken > 0) {
-                addLine(botLines, &botLineCount, COL_RED, "Mii CRC: %d ok, %d quebrado!", s->miiChecked - s->miiBroken, s->miiBroken);
-            } else {
-                addLine(botLines, &botLineCount, COL_GREEN, "Mii CRC: %d ok", s->miiChecked);
-            }
-        }
-        char fileT[40]; truncLine(fileT, s->file, 30);
-        addLine(botLines, &botLineCount, COL_GRAY, "Arq: %s", fileT);
+static void drawTextCenter(const char *text, float cx, float y, float scale, u32 color) {
+    drawTextS(text, cx - textWidthS(text, scale) / 2.0f, y, scale, color);
+}
+static void drawFrame(float x, float y, float w, float h, u32 color, float th) {
+    C2D_DrawRectSolid(x, y, 0.4f, w, th, color);
+    C2D_DrawRectSolid(x, y + h - th, 0.4f, w, th, color);
+    C2D_DrawRectSolid(x, y, 0.4f, th, h, color);
+    C2D_DrawRectSolid(x + w - th, y, 0.4f, th, h, color);
+}
+#define COL_TILE     C2D_Color32(42, 24, 80, 215)
+#define COL_TILE_SEL C2D_Color32(95, 55, 170, 235)
+#define COL_BTN      C2D_Color32(42, 24, 80, 230)
+#define COL_BTN_OK   C2D_Color32(20, 130, 60, 240)
+#define COL_BTN_RED  C2D_Color32(150, 40, 50, 240)
+/* Linha de quantidade da categoria, com as contagens reais da regiao
+ * do save selecionado (US como referencia sem save/regiao). */
+static void catCountLine(int cat, char *out, int outSz) {
+    int region = TL_REGION_US;
+    if ((saveCount > 0) && (saves[selected].region != TL_REGION_UNKNOWN)) { region = saves[selected].region; }
+    const TlRegionInfo *ri = tl_region_info(region);
+    switch (cat) {
+        case 0: snprintf(out, outSz, "Maximo: $999,999.99"); break;
+        case 1: snprintf(out, outSz, "%d itens x 99", ri->clothesCount); break;
+        case 2: snprintf(out, outSz, "%d espacos x 99", ri->hatsSlots); break;
+        case 3: snprintf(out, outSz, "%d itens x 99", ri->foodsCount); break;
+        case 4: snprintf(out, outSz, "%d itens x 99", ri->specialSlots); break;
+        case 5: snprintf(out, outSz, "%d itens x 85", ri->interiorsCount); break;
+        case 6: snprintf(out, outSz, "%d itens x 85", ri->treasuresCount); break;
+        default: snprintf(out, outSz, "%d itens x 99", ri->goodsCount); break;
     }
-    addLine(botLines, &botLineCount, COL_GRAY, "--------------------------------------");
-    /* Perguntas de confirmacao/saida e mensagens de operacao. */
-    if (needConfirmExit != 0) {
-        addLine(botLines, &botLineCount, COL_RED, "Aperte B de novo pra sair");
-        addLine(botLines, &botLineCount, COL_RED, "ou A pra continuar no Homebrew.");
-    } else if (needConfirmAddAll != 0) {
-        addLine(botLines, &botLineCount, COL_GREEN, "Aperte A de novo pra confirmar!");
-    } else {
-        /* A mensagem pode ter 2 linhas separadas por '\n'. */
-        char msgCopy[128]; snprintf(msgCopy, sizeof(msgCopy), "%s", msg);
-        char *line = msgCopy;
-        for (char *p = msgCopy; ; p++) {
-            if ((*p == '\n') || (*p == '\0')) {
-                char end = *p; *p = '\0';
-                if (line[0] != '\0') { addLine(botLines, &botLineCount, msgColor, "%s", line); }
-                if (end == '\0') { break; }
-                line = p + 1;
-            }
-        }
-    }
-    addLine(botLines, &botLineCount, COL_SUN, "Confira a regiao! Errada corrompe o save.");
-    addLine(botLines, &botLineCount, COL_SUN, "L/R troca regiao | Y restaura .bak");
 }
 static void drawUI(void) {
-    buildTopLines();
-    buildBotLines();
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-    /* Tela de cima: fundo top.png + painel + texto. */
+    /* ---------- Tela de cima: categoria grande + save ---------- */
     C2D_TargetClear(topTarget, C2D_Color32(0, 0, 0, 255));
     C2D_SceneBegin(topTarget);
     if (bgOk != 0) { C2D_DrawImageAt(imgTop, 0.0f, 0.0f, 0.0f, NULL, 1.0f, 1.0f); }
-    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 400.0f, 240.0f, C2D_Color32(0, 40, 80, 255)); }
-    C2D_DrawRectSolid(0.0f, 56.0f, 0.1f, 400.0f, 184.0f, COL_PANEL);
-    for (int i = 0; i < topLineCount; i++) {
-        drawTextLine(topLines[i].text, 8.0f, (float)(UI_TOP_Y + 13 + i * UI_TOP_STEP), topLines[i].color);
+    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 400.0f, 240.0f, C2D_Color32(30, 16, 60, 255)); }
+    C2D_DrawRectSolid(0.0f, 0.0f, 0.1f, 400.0f, 54.0f, COL_PANEL);
+    drawTextS("Tomodachi Life - Save Editor", 10.0f, 6.0f, 0.58f, COL_WHITE);
+    if (saveCount == 0) {
+        drawTextS("NENHUM SAVE ACHADO! Backup no Checkpoint e aperte X.", 10.0f, 30.0f, 0.46f, COL_RED);
+    } else {
+        SaveInfo *s = &saves[selected];
+        char line[96]; char nameT[30]; truncLine(nameT, s->name, 26);
+        if (s->region != TL_REGION_UNKNOWN) {
+            const TlRegionInfo *ri = tl_region_info(s->region);
+            snprintf(line, sizeof(line), "Save %d/%d: %s | Ilha: %s | %s (%s)",
+                     selected + 1, saveCount, nameT,
+                     (s->islandName[0] != '\0') ? s->islandName : "?",
+                     ri->name, s->regionSrc);
+        } else {
+            snprintf(line, sizeof(line), "Save %d/%d: %s | Regiao nao detectada",
+                     selected + 1, saveCount, nameT);
+        }
+        drawTextS(line, 10.0f, 30.0f, 0.46f, COL_YELLOW);
     }
-    /* Tela de baixo: fundo bottom.png (praia) + painel + texto. */
+    /* Painel da categoria selecionada. */
+    C2D_DrawRectSolid(8.0f, 60.0f, 0.1f, 384.0f, 128.0f, COL_PANEL);
+    C2D_DrawRectSolid(20.0f, 72.0f, 0.2f, 104.0f, 104.0f, COL_TILE);
+    drawFrame(20.0f, 72.0f, 104.0f, 104.0f, COL_CYAN, 2.0f);
+    if (catImgOk != 0) { C2D_DrawImageAt(imgCat[catSel], 24.0f, 76.0f, 0.3f, NULL, 1.0f, 1.0f); }
+    drawTextS(CATS[catSel].name, 140.0f, 72.0f, 0.85f, COL_WHITE);
+    drawTextS(CATS[catSel].desc1, 140.0f, 108.0f, 0.52f, COL_GRAY);
+    drawTextS(CATS[catSel].desc2, 140.0f, 126.0f, 0.52f, COL_GRAY);
+    char cnt[48]; catCountLine(catSel, cnt, sizeof(cnt));
+    drawTextS(cnt, 140.0f, 150.0f, 0.55f, COL_YELLOW);
+    if ((saveCount > 0) && (saves[selected].moneyFound != 0)) {
+        char mline[64];
+        snprintf(mline, sizeof(mline), "Dinheiro atual: $%u.%02u",
+                 (unsigned int)(saves[selected].money / 100),
+                 (unsigned int)(saves[selected].money % 100));
+        drawTextS(mline, 140.0f, 168.0f, 0.46f, COL_GREEN);
+    }
+    /* Mensagem / confirmacao. */
+    C2D_DrawRectSolid(8.0f, 194.0f, 0.1f, 384.0f, 40.0f, COL_PANEL);
+    if (needConfirmExit != 0) {
+        drawTextCenter("Aperte B de novo pra sair, ou A pra continuar.", 200.0f, 206.0f, 0.5f, COL_RED);
+    } else if (needConfirmAddAll != 0) {
+        drawTextCenter("Aperte A de novo pra confirmar o Adicionar Tudo!", 200.0f, 206.0f, 0.5f, COL_GREEN);
+    } else {
+        char msgCopy[128]; snprintf(msgCopy, sizeof(msgCopy), "%s", msg);
+        char *nl = strchr(msgCopy, '\n');
+        if (nl != NULL) {
+            *nl = '\0';
+            drawTextCenter(msgCopy, 200.0f, 198.0f, 0.48f, msgColor);
+            drawTextCenter(nl + 1, 200.0f, 214.0f, 0.48f, msgColor);
+        } else {
+            drawTextCenter(msgCopy, 200.0f, 206.0f, 0.5f, msgColor);
+        }
+    }
+    /* ---------- Tela de baixo: grade + botoes ---------- */
     C2D_TargetClear(botTarget, C2D_Color32(0, 0, 0, 255));
     C2D_SceneBegin(botTarget);
     if (bgOk != 0) { C2D_DrawImageAt(imgBot, 0.0f, 0.0f, 0.0f, NULL, 1.0f, 1.0f); }
-    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 320.0f, 240.0f, C2D_Color32(0, 40, 80, 255)); }
-    C2D_DrawRectSolid(0.0f, 0.0f, 0.1f, 320.0f, 240.0f, COL_PANEL);
-    for (int i = 0; i < botLineCount; i++) {
-        drawTextLine(botLines[i].text, 8.0f, (float)(UI_BOT_Y + 13 + i * UI_BOT_STEP), botLines[i].color);
+    else { C2D_DrawRectSolid(0.0f, 0.0f, 0.0f, 320.0f, 240.0f, C2D_Color32(30, 16, 60, 255)); }
+    C2D_DrawRectSolid(0.0f, 0.0f, 0.1f, 320.0f, 240.0f, C2D_Color32(0, 0, 0, 120));
+    /* Barra do save com setas tocaveis. */
+    C2D_DrawRectSolid(6.0f, 6.0f, 0.2f, 34.0f, 30.0f, COL_BTN);
+    drawTextCenter("<", 23.0f, 12.0f, 0.6f, COL_WHITE);
+    C2D_DrawRectSolid(280.0f, 6.0f, 0.2f, 34.0f, 30.0f, COL_BTN);
+    drawTextCenter(">", 297.0f, 12.0f, 0.6f, COL_WHITE);
+    if (saveCount == 0) {
+        drawTextCenter("Nenhum save", 160.0f, 13.0f, 0.52f, COL_RED);
+    } else {
+        char nameT[34]; truncLine(nameT, saves[selected].name, 30);
+        drawTextCenter(nameT, 160.0f, 13.0f, 0.52f, COL_YELLOW);
     }
+    drawTextCenter("Cima/Baixo: save   L/R: regiao   Esq/Dir: categoria", 160.0f, 40.0f, 0.4f, COL_GRAY);
+    /* Grade 4x2 de categorias. */
+    for (int i = 0; i < CAT_COUNT; i++) {
+        float x = (float)(TILE_X0 + (i % 4) * (TILE_W + TILE_GAP));
+        float y = (float)(TILE_Y0 + (i / 4) * (TILE_H + TILE_GAP));
+        C2D_DrawRectSolid(x, y, 0.2f, (float)TILE_W, (float)TILE_H,
+                          (i == catSel) ? COL_TILE_SEL : COL_TILE);
+        if (i == catSel) { drawFrame(x, y, (float)TILE_W, (float)TILE_H, COL_CYAN, 2.0f); }
+        if (catImgOk != 0) {
+            C2D_DrawImageAt(imgCat[i], x + 16.0f, y + 3.0f, 0.3f, NULL, 0.42f, 0.42f);
+        }
+        drawTextCenter(CATS[i].name, x + TILE_W / 2.0f, y + 45.0f, 0.42f,
+                       (i == catSel) ? COL_WHITE : COL_GRAY);
+    }
+    /* Botoes de acao tocaveis (mesmas acoes das teclas A/Y/X). */
+    C2D_DrawRectSolid(8.0f, 194.0f, 0.2f, 150.0f, 40.0f,
+                      (needConfirmAddAll != 0) ? COL_BTN_OK : COL_BTN);
+    if (needConfirmAddAll != 0) { drawFrame(8.0f, 194.0f, 150.0f, 40.0f, COL_GREEN, 2.0f); }
+    drawTextCenter((needConfirmAddAll != 0) ? "Confirmar!" : "Adicionar Tudo",
+                   83.0f, 205.0f, 0.52f, COL_WHITE);
+    C2D_DrawRectSolid(164.0f, 194.0f, 0.2f, 72.0f, 40.0f, COL_BTN);
+    drawTextCenter("Restaurar", 200.0f, 205.0f, 0.46f, COL_WHITE);
+    C2D_DrawRectSolid(242.0f, 194.0f, 0.2f, 70.0f, 40.0f, COL_BTN);
+    drawTextCenter("Atualizar", 277.0f, 205.0f, 0.46f, COL_WHITE);
     C3D_FrameEnd(0);
 }
 /* Tecla A (e SELECT): "Adicionar Tudo" com confirmacao dupla. Se a
@@ -883,18 +921,56 @@ int main(int argc, char **argv) {
         imgTop = C2D_SpriteSheetGetImage(sheet, 0);
         imgBot = C2D_SpriteSheetGetImage(sheet, 1);
         bgOk = 1;
+        /* V4.5: icones das categorias (indices 2..9 do atlas). */
+        if (C2D_SpriteSheetCount(sheet) >= 2 + CAT_COUNT) {
+            for (int i = 0; i < CAT_COUNT; i++) { imgCat[i] = C2D_SpriteSheetGetImage(sheet, 2 + i); }
+            catImgOk = 1;
+        }
     }
     /* msgColor nao pode ser inicializado na declaracao (C2D_Color32 nao
      * e expressao constante): atribui aqui, antes do primeiro uso. */
     msgColor = COL_GREEN;
     scanSaves(); refreshAllMoney();
-    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.4 pronta. Escolha um save.", COL_LEAF); }
+    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.5 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
     while (aptMainLoop()) {
         hidScanInput(); u32 kDown = hidKeysDown(); int acted = 0;
         if ((kDown & KEY_DUP) != 0) { if (saveCount > 0) { selected = (selected + saveCount - 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
         if ((kDown & KEY_DDOWN) != 0) { if (saveCount > 0) { selected = (selected + 1) % saveCount; } needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_DLEFT) != 0) { catSel = (catSel + CAT_COUNT - 1) % CAT_COUNT; acted = 1; }
+        if ((kDown & KEY_DRIGHT) != 0) { catSel = (catSel + 1) % CAT_COUNT; acted = 1; }
         if ((kDown & KEY_X) != 0) { scanSaves(); refreshAllMoney(); setMsg("Lista atualizada.", COL_SKY); needConfirmAddAll = 0; needConfirmExit = 0; acted = 1; }
+        if ((kDown & KEY_TOUCH) != 0) {
+            touchPosition tp; hidTouchRead(&tp);
+            int tx = tp.px, ty = tp.py;
+            if ((ty >= 6) && (ty < 36) && (tx >= 6) && (tx < 40)) {
+                if (saveCount > 0) { selected = (selected + saveCount - 1) % saveCount; }
+                needConfirmAddAll = 0; needConfirmExit = 0; acted = 1;
+            } else if ((ty >= 6) && (ty < 36) && (tx >= 280) && (tx < 314)) {
+                if (saveCount > 0) { selected = (selected + 1) % saveCount; }
+                needConfirmAddAll = 0; needConfirmExit = 0; acted = 1;
+            } else if ((ty >= 194) && (ty < 234) && (tx >= 8) && (tx < 158)) {
+                pressAddAll(); acted = 1;
+            } else if ((ty >= 194) && (ty < 234) && (tx >= 164) && (tx < 236)) {
+                needConfirmAddAll = 0; needConfirmExit = 0;
+                if (saveCount > 0) {
+                    if (restoreBackupFile(&saves[selected])) { refreshAllMoney(); setMsg("Backup restaurado!", COL_LEAF); }
+                    else { setMsg("Sem backup .bak pra restaurar.", COL_RED); }
+                }
+                acted = 1;
+            } else if ((ty >= 194) && (ty < 234) && (tx >= 242) && (tx < 312)) {
+                scanSaves(); refreshAllMoney(); setMsg("Lista atualizada.", COL_SKY);
+                needConfirmAddAll = 0; needConfirmExit = 0; acted = 1;
+            } else {
+                for (int i = 0; i < CAT_COUNT; i++) {
+                    int x = TILE_X0 + (i % 4) * (TILE_W + TILE_GAP);
+                    int y = TILE_Y0 + (i / 4) * (TILE_H + TILE_GAP);
+                    if ((tx >= x) && (tx < x + TILE_W) && (ty >= y) && (ty < y + TILE_H)) {
+                        catSel = i; acted = 1; break;
+                    }
+                }
+            }
+        }
         if ((kDown & KEY_L) != 0) { cycleRegion(-1); acted = 1; }
         if ((kDown & KEY_R) != 0) { cycleRegion(1); acted = 1; }
         if ((kDown & KEY_A) != 0) { pressAddAll(); acted = 1; }
