@@ -1,8 +1,16 @@
-# Tomodachi Life - Save Editor (V4.4)
+# Tomodachi Life - Save Editor (V4.5)
 
 Editor de save do **Tomodachi Life** de Nintendo 3DS, por **Darkness Metal**.
 
 Esta versão é a **V4.4 — detecção de região e correção da corrupção do teste real**: mantém o tema de praia e a interface da V4.3, mas o "Adicionar Tudo" agora usa os offsets da **região detectada** do save (US/EU/JP/KR), só escreve o que o jogo aceita e se recusa a editar quando a região não é confirmada.
+
+## V4.5 — menu ilustrado em grade (só visual)
+
+Nova versão visual no modelo da Pokédex/Terraria (Opção A): **grade de toque na tela de baixo** com as 8 categorias reais do "Adicionar Tudo" — Dinheiro, Roupas, Chapéus, Comidas, Especiais, Interiores, Tesouros e Itens — com **ícones ilustrados desenhados por nós** (o mais parecidos possível com as coisas do jogo, sem nenhum asset da Nintendo), categoria selecionada **grande na tela de cima** com nome, descrição e quantidade real da região do save, barra de save com setas tocáveis e botões tocáveis **Adicionar Tudo / Restaurar / Atualizar** (o botão vira verde "Confirmar!" na confirmação dupla).
+
+**A lógica de save é exatamente a da V4.4, sem nenhuma mudança**: detecção de região por Title ID, tabelas de offsets por região, só cores de roupa válidas, nenhuma escrita em header, CRC16 por Mii, backup `.bak` único, quantidades máximas aceitas (itens 99, interiores/tesouros 85, dinheiro máximo). Mudou só a camada visual/menu. O editor continua não editando item a item — a grade mostra as categorias que o "Adicionar Tudo" preenche; por isso não há busca/lupa (não há nomes de itens para buscar) nem barrinha de rolagem (as 8 categorias cabem na tela).
+
+Controles novos: **Esquerda/Direita** navega na grade e a **tela de baixo responde ao toque**. Todo o resto foi preservado: **Cima/Baixo** escolhe o save, **L/R** troca a região (segurança — não virou rolagem de grade), **A/SELECT** Adicionar Tudo com confirmação dupla, **Y** restaura o `.bak`, **X** atualiza, **B** sai, **START** minimiza. Tema: fundos de praia da ilha mantidos, com painéis e grade no preto+roxo da família; banner/ícone finais intocados. Ícones gerados por `tools/gerar_icones.py` e embutidos no atlas `gfx/sprites.t3s` (índices 2..9) — nada para copiar ao SD.
 
 ## V4.3 — fundos personalizados e nova interface
 
@@ -94,6 +102,8 @@ Revisão completa do código feita em 2026-12-04; estes problemas foram encontra
 | Botão | Ação |
 |---|---|
 | Cima / Baixo | Escolher o save |
+| Esquerda / Direita | Navegar na grade de categorias (V4.5) |
+| Toque (tela de baixo) | Categoria, setas de save e botões Adicionar Tudo/Restaurar/Atualizar (V4.5) |
 | **A** (duas vezes) | **Adicionar Tudo** no save selecionado — a primeira vez pede confirmação |
 | **B** (duas vezes) | Sair do app — a primeira vez pergunta; **A** cancela a saída e continua no Homebrew |
 | **X** | Atualizar a lista de saves |
