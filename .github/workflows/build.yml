@@ -78,6 +78,8 @@ jobs:
           # romfs/bgm.wav (22050 Hz mono, loop NDSP, source/bgm.c).
           test -f banner.wav
           test -f romfs/bgm.wav
+          test -s banner.wav
+          md5sum banner.wav
           bannertool makebanner -i "$BANNER" -a banner.wav -o build/banner.bnr
           bannertool makesmdh -s "Tomodachi Life Save Editor" -l "Tomodachi Life Save Editor" -p "Darkness Metal" -i "$ICON" -o build/icon.icn
           test -f build/banner.bnr
