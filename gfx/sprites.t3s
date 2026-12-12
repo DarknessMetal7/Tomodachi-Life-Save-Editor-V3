@@ -1,3 +1,11 @@
 --atlas -f rgba8888 -z auto
 top.png
 bottom.png
+icon_dinheiro.png
+icon_roupas.png
+icon_chapeus.png
+icon_comidas.png
+icon_especiais.png
+icon_interiores.png
+icon_tesouros.png
+icon_itens.png
