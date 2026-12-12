@@ -1,0 +1,38 @@
+#!/bin/sh
+# Checagens estaticas no PC (stubs em tools/stubs/). NAO compila o
+# app de verdade — o build real e o GitHub Actions.
+# Uso: sh tools/check_sintaxe.sh
+set -e
+cd "$(dirname "$0")/.."
+echo "== sintaxe (gcc -fsyntax-only, stubs) =="
+gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/main.c
+echo "  ok source/main.c"
+echo "== icones do menu (96x96, no atlas) =="
+python3 -c "
+import struct
+t3s=open('gfx/sprites.t3s').read().splitlines()[1:]
+esperado=['top.png','bottom.png']+['icon_%s.png'%n for n in
+  ['dinheiro','roupas','chapeus','comidas','especiais','interiores','tesouros','itens']]
+assert t3s==esperado, t3s
+for p in esperado[2:]:
+    d=open('gfx/'+p,'rb').read(24)
+    assert d[:8]==b'\x89PNG\r\n\x1a\n', p
+    w,h=struct.unpack('>II', d[16:24])
+    assert (w,h)==(96,96), (p,w,h)
+print('  ok 8 icones 96x96 na ordem do atlas (indices 2..9)')
+"
+echo "== RSF / arte final intocados =="
+python3 -c "
+import struct
+rsf=open('TomodachiReal.rsf').read()
+assert 'UniqueId: 0xFF3FF' in rsf, 'UniqueId mudou!'
+assert 'SystemMode: 64MB' in rsf, 'SystemMode tem que ser 64MB'
+for path, esperado in [('banner.png',(256,128)), ('icon.png',(48,48)),
+                       ('gfx/top.png',(400,240)), ('gfx/bottom.png',(320,240))]:
+    d=open(path,'rb').read(24)
+    w,h=struct.unpack('>II', d[16:24])
+    assert (w,h)==esperado, (path,w,h)
+    print('  ok', path, str(w)+'x'+str(h))
+print('  ok RSF: UniqueId 0xFF3FF, 64MB')
+"
+echo "OK"
