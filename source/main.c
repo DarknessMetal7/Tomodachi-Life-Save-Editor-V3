@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "bgm.h" /* BGM do menu em loop (NDSP, romfs:/bgm.wav) */
 
 /* Paleta Tomodachi Life (tema V4.2 = V1 corrigida + V2).
  * Na V4.3 a interface deixou de ser texto de console e passou a ser
@@ -906,6 +907,8 @@ static void cycleRegion(int dir) {
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     gfxInitDefault();
+    romfsInit(); /* romfs embutido: so a BGM (bgm.c); falha = sem musica */
+    bgmInit();
     /* Interface V4.3 (citro2d): fundos top.png/bottom.png embutidos nas
      * telas e texto por cima. Sem consoleInit: o console de texto da
      * libctru pintaria o fundo de cada celula de preto opaco e
@@ -999,7 +1002,9 @@ int main(int argc, char **argv) {
              * fecha-lo com X. Depois de voltar, redesenha a tela. */
             needConfirmAddAll = 0; needConfirmExit = 0;
             setMsg("Voltando ao menu HOME...", COL_SKY); drawUI();
+            bgmPause();
             aptJumpToHomeMenu();
+            bgmResume();
             needRedraw = 1;
             setMsg("De volta! Escolha um save.", COL_LEAF);
             acted = 1;
@@ -1009,6 +1014,8 @@ int main(int argc, char **argv) {
     }
     if (sheet != NULL) { C2D_SpriteSheetFree(sheet); }
     if (textBuf != NULL) { C2D_TextBufDelete(textBuf); }
+    bgmExit();
+    romfsExit();
     C2D_Fini();
     C3D_Fini();
     gfxExit(); return 0;
