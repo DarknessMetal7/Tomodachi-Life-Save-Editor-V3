@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 echo "== sintaxe (gcc -fsyntax-only, stubs) =="
 gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/main.c
 echo "  ok source/main.c"
+gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/bgm.c
+echo "  ok source/bgm.c"
 echo "== icones do menu (96x96, no atlas) =="
 python3 -c "
 import struct
@@ -34,5 +36,20 @@ for path, esperado in [('banner.png',(256,128)), ('icon.png',(48,48)),
     assert (w,h)==esperado, (path,w,h)
     print('  ok', path, str(w)+'x'+str(h))
 print('  ok RSF: UniqueId 0xFF3FF, 64MB')
+"
+echo "== som: banner.wav stereo 44100 + romfs/bgm.wav mono 22050 (16 bits) =="
+python3 -c "
+import wave
+for path, maxs, canais, taxa in [('banner.wav', 3.0, 2, 44100), ('romfs/bgm.wav', 60.0, 1, 22050)]:
+    w = wave.open(path)
+    assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (canais, 2, taxa), (path, w.getparams())
+    dur = w.getnframes() / taxa
+    assert 0 < dur <= maxs, (path, dur)
+    print('  ok', path, round(dur, 2), 's')
+mk = open('Makefile').read(); assert 'ROMFS := romfs' in mk and '--romfs=' in mk
+rsf = open('TomodachiReal.rsf').read(); assert 'dsp::DSP' in rsf and 'RootPath: romfs' in rsf
+yml = open('.github/workflows/build.yml').read()
+assert '-a banner.wav' in yml and 'build/silent.wav' not in yml
+print('  ok Makefile/RSF/workflow do som')
 "
 echo "OK"
