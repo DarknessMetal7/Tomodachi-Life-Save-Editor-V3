@@ -1011,6 +1011,7 @@ int main(int argc, char **argv) {
         }
         if ((acted != 0) || (needRedraw != 0)) { drawUI(); needRedraw = 0; }
         gspWaitForVBlank();
+        svcSleepThread(2 * 1000 * 1000LL); /* cede CPU p/ NDSP/BGM: sem desenhar, o vblank retorna na hora e o laco (prioridade 16) sufocava a musica */
     }
     if (sheet != NULL) { C2D_SpriteSheetFree(sheet); }
     if (textBuf != NULL) { C2D_TextBufDelete(textBuf); }
