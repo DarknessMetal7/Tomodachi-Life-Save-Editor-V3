@@ -68,6 +68,7 @@ u32 hidKeysHeld(void);
 typedef struct { u16 px; u16 py; } touchPosition;
 void hidTouchRead(touchPosition *pos);
 void gspWaitForVBlank(void);
+void svcSleepThread(s64 ns);
 void C3D_Init(size_t cmdBufSize);
 void C3D_Fini(void);
 void C3D_FrameBegin(int flags);
@@ -95,3 +96,34 @@ void swkbdSetInitialText(SwkbdState *swkbd, const char *text);
 void swkbdSetButton(SwkbdState *swkbd, SwkbdButton button,
                     const char *text, bool submit);
 SwkbdButton swkbdInputText(SwkbdState *swkbd, char *buf, size_t bufsize);
+
+/* romfs + NDSP (BGM, source/bgm.c): assinaturas iguais as da
+ * libctru real (3ds/romfs.h, 3ds/ndsp headers, 3ds/allocator/linear.h),
+ * so p/ a checagem de sintaxe no PC. */
+Result romfsInit(void);
+void romfsExit(void);
+void *linearAlloc(size_t size);
+void linearFree(void *mem);
+void DSP_FlushDataCache(const void *address, u32 size);
+#define NDSP_OUTPUT_STEREO 1
+#define NDSP_INTERP_LINEAR 1
+#define NDSP_FORMAT_MONO_PCM16 0x0002
+#define NDSP_WBUF_FREE 0
+#define NDSP_WBUF_DONE 3
+typedef struct {
+    const void *data_vaddr;
+    u32 nsamples;
+    bool looping;
+    int status;
+} ndspWaveBuf;
+Result ndspInit(void);
+void ndspExit(void);
+void ndspSetOutputMode(int mode);
+void ndspChnReset(int chn);
+void ndspChnSetInterp(int chn, int interp);
+void ndspChnSetRate(int chn, float rate);
+void ndspChnSetFormat(int chn, u16 format);
+void ndspChnSetMix(int chn, float mix[12]);
+void ndspChnSetPaused(int chn, bool paused);
+void ndspChnWaveBufAdd(int chn, ndspWaveBuf *buf);
+void ndspChnWaveBufClear(int chn);
