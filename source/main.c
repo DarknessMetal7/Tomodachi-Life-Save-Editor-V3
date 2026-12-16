@@ -996,11 +996,16 @@ int main(int argc, char **argv) {
             acted = 1;
         }
         if ((kDown & KEY_START) != 0) {
-            /* START minimiza: aptJumpToHomeMenu() volta ao menu HOME e
-             * so retorna quando o app e reaberto (libctru apt.c), ou
-             * seja, o app fica suspenso no menu HOME ate o usuario
-             * fecha-lo com X. Depois de voltar, redesenha a tela. */
+            /* START minimiza no .cia instalado: aptJumpToHomeMenu()
+             * volta ao menu HOME e so retorna quando o app e
+             * reaberto (libctru apt.c). No .3dsx do Homebrew
+             * Launcher nao ha titulo pra suspender e o salto pode
+             * crashar (mesma familia do crash de START do Editor,
+             * 2026-12-15): la o START sai limpo, igual ao B/B. */
             needConfirmAddAll = 0; needConfirmExit = 0;
+            if (envIsHomebrew()) {
+                break;
+            }
             setMsg("Voltando ao menu HOME...", COL_SKY); drawUI();
             bgmPause();
             aptJumpToHomeMenu();

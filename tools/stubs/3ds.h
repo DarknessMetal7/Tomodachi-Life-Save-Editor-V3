@@ -62,6 +62,7 @@ void gfxInitDefault(void);
 void gfxExit(void);
 int aptMainLoop(void);
 void aptJumpToHomeMenu(void);
+int envIsHomebrew(void); /* 1 = .3dsx no Homebrew Launcher */
 void hidScanInput(void);
 u32 hidKeysDown(void);
 u32 hidKeysHeld(void);
