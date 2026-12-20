@@ -52,4 +52,14 @@ yml = open('.github/workflows/build.yml').read()
 assert '-a banner.wav' in yml and 'build/silent.wav' not in yml
 print('  ok Makefile/RSF/workflow do som')
 "
+echo "== regressao (escrita atomica do save) =="
+python3 - <<'PYEOF'
+main = open("source/main.c").read()
+assert main.count("writeBufferAtomic(s->file") == 3
+assert "copyFileAtomic(s->file, bak)" in main
+assert "copyFileAtomic(bak, s->file)" in main
+assert 'fopen(s->file, "wb")' not in main
+assert 'strcmp(name + len - 4, ".tmp")' in main
+print("  ok tmp+rename nas 3 escritas, backup/restore atomicos, .tmp fora da busca")
+PYEOF
 echo "OK"
