@@ -144,24 +144,52 @@ static void truncLine(char *dst, const char *src, int max) {
 static u32 readLE32(unsigned char *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
 static void writeLE32(unsigned char *p, u32 v) { p[0]=(unsigned char)(v&0xFF); p[1]=(unsigned char)((v>>8)&0xFF); p[2]=(unsigned char)((v>>16)&0xFF); p[3]=(unsigned char)((v>>24)&0xFF); }
 
-/* Restaura o arquivo a partir do .bak. Retorna 1 se conseguiu, 0 se nao.
- * Usado tanto pelo Y quanto pelo caminho de falha da edicao, para a
- * mensagem "backup restaurado" so aparecer quando ele realmente foi.
- * A copia verifica o retorno do fwrite e do fclose: um .bak truncado
- * (SD cheio, por exemplo) nao conta como restaurado. */
-static int restoreBackupFile(SaveInfo *s) {
-    char bak[MAX_PATH + 16]; snprintf(bak, sizeof(bak), "%s.bak", s->file);
-    FILE *in = fopen(bak, "rb"); if (!in) { return 0; }
-    FILE *out = fopen(s->file, "wb");
+/* Grava via temporario + rename, checando fwrite/fclose e o tamanho
+ * final — mesmo padrao do Editor/Cloner Pokemon (auditoria
+ * 2026-12-20: o Tomodachi ainda gravava direto no save com fclose
+ * sem conferir; falha no meio deixava arquivo misto/truncado e so o
+ * .bak salvava). Se qualquer passo falhar, o destino fica intacto. */
+static long fileSizeOf(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) { return -1; }
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fclose(f);
+    return sz;
+}
+static int writeBufferAtomic(const char *path, const unsigned char *buf, long size) {
+    char tmp[MAX_PATH + 16]; snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (!path || !buf || size <= 0) { return 0; }
+    FILE *f = fopen(tmp, "wb"); if (!f) { return 0; }
+    if (fwrite(buf, 1, (size_t)size, f) != (size_t)size) { fclose(f); remove(tmp); return 0; }
+    if (fclose(f) != 0) { remove(tmp); return 0; }
+    if (fileSizeOf(tmp) != size) { remove(tmp); return 0; }
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    return fileSizeOf(path) == size;
+}
+static int copyFileAtomic(const char *src, const char *dst) {
+    char tmp[MAX_PATH + 16]; snprintf(tmp, sizeof(tmp), "%s.tmp", dst);
+    FILE *in = fopen(src, "rb"); if (!in) { return 0; }
+    FILE *out = fopen(tmp, "wb");
     if (!out) { fclose(in); return 0; }
-    unsigned char tmp[8192]; size_t n = 0; int ok = 1;
-    while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) {
-        if (fwrite(tmp, 1, n, out) != n) { ok = 0; break; }
+    unsigned char buf[8192]; size_t n = 0; int ok = 1;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
     }
     if (ferror(in)) { ok = 0; }
     if (fclose(out) != 0) { ok = 0; }
     fclose(in);
-    return ok;
+    if (!ok || fileSizeOf(tmp) != fileSizeOf(src)) { remove(tmp); return 0; }
+    if (rename(tmp, dst) != 0) { remove(tmp); return 0; }
+    return fileSizeOf(dst) == fileSizeOf(src);
+}
+
+/* Restaura o arquivo a partir do .bak. Retorna 1 se conseguiu, 0 se nao.
+ * Usado tanto pelo Y quanto pelo caminho de falha da edicao, para a
+ * mensagem "backup restaurado" so aparecer quando ele realmente foi.
+ * Copia atomica (tmp+rename) com tamanho conferido: um .bak truncado
+ * (SD cheio, por exemplo) nao conta como restaurado e nao destroi o
+ * arquivo atual no caminho. */
+static int restoreBackupFile(SaveInfo *s) {
+    char bak[MAX_PATH + 16]; snprintf(bak, sizeof(bak), "%s.bak", s->file);
+    return copyFileAtomic(bak, s->file);
 }
 
 /* Arquivos .bak sao backups criados pelo proprio app (ou pelo usuario):
@@ -170,7 +198,8 @@ static int restoreBackupFile(SaveInfo *s) {
  * em vez do save. */
 static int endsWithBak(const char *name) {
     size_t len = strlen(name);
-    return (len >= 4) && (strcmp(name + len - 4, ".bak") == 0);
+    return (len >= 4) && ((strcmp(name + len - 4, ".bak") == 0) ||
+                          (strcmp(name + len - 4, ".tmp") == 0));
 }
 
 static int findMainFile(const char *folder, char *outFile, long *outSize) {
@@ -360,16 +389,9 @@ static void readMoneyFor(SaveInfo *s) {
 static void refreshAllMoney(void) { for (int i = 0; i < saveCount; i++) { readMoneyFor(&saves[i]); } }
 static int doBackup(SaveInfo *s) {
     char bak[MAX_PATH + 16]; snprintf(bak, sizeof(bak), "%s.bak", s->file);
-    FILE *in = fopen(s->file, "rb"); if (!in) { return 0; }
-    FILE *out = fopen(bak, "wb"); if (!out) { fclose(in); return 0; }
-    unsigned char tmp[8192]; size_t n = 0; int ok = 1;
-    while ((n = fread(tmp, 1, sizeof(tmp), in)) > 0) {
-        if (fwrite(tmp, 1, n, out) != n) { ok = 0; break; }
-    }
-    if (ferror(in)) { ok = 0; }
-    if (fclose(out) != 0) { ok = 0; }
-    fclose(in);
-    return ok;
+    /* Atomico: nao trunca o .bak anterior antes de o novo estar
+     * completo e com o tamanho conferido. */
+    return copyFileAtomic(s->file, bak);
 }
 /* alreadyBackedUp = 1 quando o chamador ja fez o backup desta operacao
  * (o doAddAll faz UM unico backup no inicio e repassa a flag, para o
@@ -392,9 +414,9 @@ static int editMoney(SaveInfo *s, int alreadyBackedUp) {
     unsigned char *buf = (unsigned char*)malloc((size_t)sz); if (!buf) { fclose(f); return -5; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return -6; }
     writeLE32(buf + s->moneyOffset, (u32)MONEY_MAX_CENTS);
-    fseek(f, 0, SEEK_SET);
-    if (fwrite(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return -7; }
-    fclose(f); free(buf); readMoneyFor(s);
+    fclose(f);
+    if (!writeBufferAtomic(s->file, buf, sz)) { free(buf); return -7; }
+    free(buf); readMoneyFor(s);
     if (s->money == (u32)MONEY_MAX_CENTS) { return 0; }
     /* A verificacao falhou: restaurar de verdade o .bak antes de avisar.
      * -8 = falhou, mas o backup foi restaurado. -9 = falhou E nao consegui
@@ -541,9 +563,9 @@ static int addAllForSave(SaveInfo *s) {
      * algum CRC ja estava quebrado, repara aqui (depois do backup, no
      * mesmo buffer). */
     tl_repair_mii_crc(data, sz, reg);
-    fseek(f, 0, SEEK_SET);
-    if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
-    fclose(f); free(data);
+    fclose(f);
+    if (!writeBufferAtomic(s->file, data, sz)) { free(data); return -3; }
+    free(data);
     /* Verificacao: reler o dinheiro no offset detectado E conferir as
      * faixas de itens da regiao (0x63 nas faixas de 99, 0x55 nas de
      * 85). Se nada foi preenchido (changed == 0), a verificacao passa
@@ -591,9 +613,9 @@ static int addItemsGeneric(SaveInfo *s, int alreadyBackedUp) {
     if (layoutLooksLikeRegion(data, sz, reg, s->moneyOffset) == 0) { free(data); fclose(f); return -10; }
     int changed = applyAddAllToBuffer(data, sz, reg);
     tl_repair_mii_crc(data, sz, reg);
-    fseek(f, 0, SEEK_SET);
-    if (fwrite(data, 1, (size_t)sz, f) != (size_t)sz) { free(data); fclose(f); return -3; }
-    fclose(f); free(data);
+    fclose(f);
+    if (!writeBufferAtomic(s->file, data, sz)) { free(data); return -3; }
+    free(data);
     /* Verificacao: reler e conferir se as faixas ficaram com os valores
      * esperados (0x63 nas faixas de 99, 0x55 nas de 85). Se nenhuma faixa
      * mudou, a escrita nao pegou e o .bak e restaurado. */
