@@ -33,7 +33,9 @@ jobs:
         uses: actions/cache@v4
         id: cache-tools
         with:
-          path: tools
+          path: |
+            tools/bannertool
+            tools/makerom
           # A chave muda se o workflow mudar, ai as ferramentas sao
           # baixadas/compiladas de novo. Sem cache (primeira execucao
           # ou cache expirado), o passo seguinte instala tudo.
