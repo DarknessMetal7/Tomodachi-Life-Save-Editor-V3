@@ -109,6 +109,7 @@ void bgmResume(void) { if (bgmOn != 0) { ndspChnSetPaused(BGM_CHN, false); } }
 void bgmExit(void) {
     if (bgmOn == 0) { return; }
     bgmOn = 0;
+    ndspChnSetPaused(BGM_CHN, true);
     ndspChnWaveBufClear(BGM_CHN);
     ndspExit();
     if (bgmMem != NULL) { linearFree(bgmMem); bgmMem = NULL; }

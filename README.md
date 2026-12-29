@@ -1,8 +1,17 @@
-# Tomodachi Life - Save Editor (V4.5)
+# Tomodachi Life - Save Editor (V4.6)
 
 Editor de save do **Tomodachi Life** de Nintendo 3DS, por **Darkness Metal**.
 
+> **Som da logo (2026-12-29):** a logo Team Darkness Metal entra com fade-in suave, zoom sutil centrado sem cortar, leve pulso de brilho e fade-out; junto dela toca o riff de guitarra metal oficial aprovado pelo Guigo, embutido em 22050 Hz e volume seguro; pular a logo corta o som, a BGM só começa depois e falha de áudio nunca impede o app de abrir. No teste em aparelho, confira efeito e som na logo, corte ao pular/HOME e BGM sem sobreposição.
+
 Esta versão é a **V4.4 — detecção de região e correção da corrupção do teste real**: mantém o tema de praia e a interface da V4.3, mas o "Adicionar Tudo" agora usa os offsets da **região detectada** do save (US/EU/JP/KR), só escreve o que o jogo aceita e se recusa a editar quando a região não é confirmada.
+
+## V4.6 — logo Team Darkness Metal (2026-12-29)
+
+- **Logo de abertura:** ao abrir, aparece a logo **Team Darkness Metal** (`gfx/logo_team.png`, 400×240) inteira na tela de cima, com a tela de baixo preta, por ~2,4 segundos, antes da interface e da música. Qualquer botão ou toque pula a logo. Se a logo falhar ao carregar, o app abre normalmente, sem ela. A logo é o último item do atlas (`gfx/sprites.t3s`, índice 10), sem deslocar fundos nem ícones das categorias.
+- **Correção do crash ao sair mantida:** a saída sincroniza a GPU (`C3D_FrameSync()`) antes de liberar texturas/folha de sprites, como já estava — sair pelo B/B, pelo START (no Homebrew Launcher) ou fechando pelo HOME não deve crashar. Apertar HOME durante a logo também sai limpo.
+- **Lógica de save intocada:** nenhuma função de edição mudou em relação à V4.5/V4.4 (região detectada, backup `.bak`, só o que o jogo aceita). **A V4.3 continua proibida** — ela corrompeu save no teste real; não use.
+- **Teste no 3DS:** desinstale o `.cia` antigo e instale o novo (não instale por cima), primeiro num **save descartável** com backup do Checkpoint. Confira: a logo aparece ao abrir, um botão/toque pula, a música só começa depois da logo, e sair pelo **START** e pelo **HOME** não trava nem crasha.
 
 ## V4.5 — menu ilustrado em grade (só visual)
 

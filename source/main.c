@@ -16,6 +16,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "bgm.h" /* BGM do menu em loop (NDSP, romfs:/bgm.wav) */
+#include "logo_som.h"
+#include "logo_efeito.h" /* fade/zoom/brilho da logo */ /* riff oficial da logo Team Darkness Metal */
 
 /* Paleta Tomodachi Life (tema V4.2 = V1 corrigida + V2).
  * Na V4.3 a interface deixou de ser texto de console e passou a ser
@@ -105,7 +107,9 @@ static C3D_RenderTarget *botTarget = NULL;
 static C2D_SpriteSheet sheet = NULL;
 static C2D_Image imgTop;
 static C2D_Image imgBot;
+static C2D_Image imgLogo; /* logo Team Darkness Metal: ultimo indice do atlas (10) */
 static int bgOk = 0;
+static int logoOk = 0;
 static C2D_TextBuf textBuf = NULL;
 
 /* Texto da interface: montado em linhas (texto + cor) e desenhado com
@@ -767,6 +771,51 @@ static void catCountLine(int cat, char *out, int outSz) {
         default: snprintf(out, outSz, "%d itens x 99", ri->goodsCount); break;
     }
 }
+
+/* Logo Team Darkness Metal (2026-12-29): splash de abertura, antes da
+ * interface e da BGM. A imagem 400x240 e o ULTIMO item do atlas
+ * (gfx/sprites.t3s), pra nao deslocar os indices que ja existiam.
+ * Fica ~2,4 s (144 quadros a 60 fps) na tela de cima inteira, sem
+ * corte, com a tela de baixo preta; qualquer botao/toque pula.
+ * Retorna 1 pra abrir o app e 0 se o aptMainLoop() pediu pra sair
+ * (HOME/fechar durante a logo): nesse caso o main vai direto pra
+ * limpeza e sai limpo, sem travar. Se a logo nao carregar
+ * (logoOk == 0), retorna 1 na hora: falha da logo nunca impede o
+ * app de abrir. Efeito: fade-in/out, zoom sutil centrado ate 100%
+ * (sem cortar) e leve pulso de brilho, junto do riff. */
+static int mostrarLogoTeam(void) {
+    int quadro;
+    if (logoOk == 0 || topTarget == NULL || botTarget == NULL) return 1;
+    logo_som_tocar(); /* riff junto da logo, antes da UI/BGM */
+    for (quadro = 0; quadro < 144; quadro++) {
+        if (!aptMainLoop()) { logo_som_parar(); return 0; }
+        hidScanInput();
+        if (hidKeysDown() != 0) break;
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C2D_TargetClear(topTarget, C2D_Color32(0, 0, 0, 255));
+        C2D_SceneBegin(topTarget);
+        {
+            float escala = logo_efeito_escala(quadro);
+            int alfa = logo_efeito_alfa(quadro);
+            int brilho = logo_efeito_brilho(quadro);
+            C2D_DrawImageAt(imgLogo, (400.0f - 400.0f * escala) / 2.0f,
+                            (240.0f - 240.0f * escala) / 2.0f, 0.0f, NULL,
+                            escala, escala);
+            if (brilho > 0)
+                C2D_DrawRectSolid(0.0f, 0.0f, 0.85f, 400.0f, 240.0f,
+                                  C2D_Color32(255, 255, 255, (u8)brilho));
+            if (alfa > 0)
+                C2D_DrawRectSolid(0.0f, 0.0f, 0.9f, 400.0f, 240.0f,
+                                  C2D_Color32(0, 0, 0, (u8)alfa));
+        }
+        C2D_TargetClear(botTarget, C2D_Color32(0, 0, 0, 255));
+        C2D_SceneBegin(botTarget);
+        C3D_FrameEnd(0);
+    }
+    logo_som_parar(); /* pular/fim corta o riff antes da BGM */
+    return 1;
+}
+
 static void drawUI(void) {
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     /* ---------- Tela de cima: categoria grande + save ---------- */
@@ -929,12 +978,12 @@ static void cycleRegion(int dir) {
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     gfxInitDefault();
-    romfsInit(); /* romfs embutido: so a BGM (bgm.c); falha = sem musica */
-    bgmInit();
+    int romfsOk = 0;
     /* Interface V4.3 (citro2d): fundos top.png/bottom.png embutidos nas
      * telas e texto por cima. Sem consoleInit: o console de texto da
      * libctru pintaria o fundo de cada celula de preto opaco e
-     * apagaria as imagens. */
+     * apagaria as imagens. A folha de sprites carrega antes da
+     * interface e da BGM pra logo Team Darkness Metal abrir o app. */
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
     C2D_Prepare();
@@ -951,12 +1000,23 @@ int main(int argc, char **argv) {
             for (int i = 0; i < CAT_COUNT; i++) { imgCat[i] = C2D_SpriteSheetGetImage(sheet, 2 + i); }
             catImgOk = 1;
         }
+        /* V4.6: logo Team Darkness Metal, ultimo indice do atlas
+         * (10 = 2 + CAT_COUNT), sem deslocar os anteriores. */
+        if (C2D_SpriteSheetCount(sheet) > 2 + CAT_COUNT) {
+            imgLogo = C2D_SpriteSheetGetImage(sheet, 2 + CAT_COUNT);
+            logoOk = (imgLogo.tex != NULL) ? 1 : 0;
+        }
     }
+    /* Logo Team Darkness Metal. Se o HOME/fechar pedir pra sair
+     * durante a logo, pula BGM/interface e vai pra limpeza. */
+    if (mostrarLogoTeam()) {
+    romfsOk = (romfsInit() == 0); /* romfs embutido: so a BGM (bgm.c); falha = sem musica */
+    bgmInit();
     /* msgColor nao pode ser inicializado na declaracao (C2D_Color32 nao
      * e expressao constante): atribui aqui, antes do primeiro uso. */
     msgColor = COL_GREEN;
     scanSaves(); refreshAllMoney();
-    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.5 pronta. Escolha um save.", COL_LEAF); }
+    if (saveCount == 0) { setMsg("Nenhum save. Abra o Checkpoint\ne faca backup.", COL_RED); } else { setMsg("V4.6 pronta. Escolha um save.", COL_LEAF); }
     drawUI();
     while (aptMainLoop()) {
         hidScanInput(); u32 kDown = hidKeysDown(); int acted = 0;
@@ -1040,11 +1100,17 @@ int main(int argc, char **argv) {
         gspWaitForVBlank();
         svcSleepThread(2 * 1000 * 1000LL); /* cede CPU p/ NDSP/BGM: sem desenhar, o vblank retorna na hora e o laco (prioridade 16) sufocava a musica */
     }
+    } /* fim do if (mostrarLogoTeam()) */
+    /* Saida sem crash (2026-12-22, mesmo defeito do Editor):
+     * sincronizar a GPU antes de apagar textura/target. */
+    C3D_FrameSync();
     if (sheet != NULL) { C2D_SpriteSheetFree(sheet); }
     if (textBuf != NULL) { C2D_TextBufDelete(textBuf); }
     bgmExit();
-    romfsExit();
+    if (romfsOk) romfsExit();
     C2D_Fini();
+    if (topTarget != NULL) { C3D_RenderTargetDelete(topTarget); topTarget = NULL; }
+    if (botTarget != NULL) { C3D_RenderTargetDelete(botTarget); botTarget = NULL; }
     C3D_Fini();
     gfxExit(); return 0;
 }

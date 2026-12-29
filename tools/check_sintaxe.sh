@@ -9,19 +9,24 @@ gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/main.c
 echo "  ok source/main.c"
 gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/bgm.c
 echo "  ok source/bgm.c"
+gcc -fsyntax-only -std=gnu11 -Wall -I tools/stubs -I source source/logo_som.c
+echo "  ok source/logo_som.c"
 echo "== icones do menu (96x96, no atlas) =="
 python3 -c "
 import struct
 t3s=open('gfx/sprites.t3s').read().splitlines()[1:]
 esperado=['top.png','bottom.png']+['icon_%s.png'%n for n in
-  ['dinheiro','roupas','chapeus','comidas','especiais','interiores','tesouros','itens']]
+  ['dinheiro','roupas','chapeus','comidas','especiais','interiores','tesouros','itens']]+['logo_team.png']
 assert t3s==esperado, t3s
-for p in esperado[2:]:
+d=open('gfx/logo_team.png','rb').read(24)
+assert d[:8]==b'\x89PNG\r\n\x1a\n'
+assert struct.unpack('>II', d[16:24])==(400,240), 'logo_team.png tem que ser 400x240'
+for p in esperado[2:-1]:
     d=open('gfx/'+p,'rb').read(24)
     assert d[:8]==b'\x89PNG\r\n\x1a\n', p
     w,h=struct.unpack('>II', d[16:24])
     assert (w,h)==(96,96), (p,w,h)
-print('  ok 8 icones 96x96 na ordem do atlas (indices 2..9)')
+print('  ok 8 icones 96x96 (indices 2..9) + logo_team.png 400x240 no fim (indice 10)')
 "
 echo "== RSF / arte final intocados =="
 python3 -c "
@@ -62,4 +67,17 @@ assert 'fopen(s->file, "wb")' not in main
 assert 'strcmp(name + len - 4, ".tmp")' in main
 print("  ok tmp+rename nas 3 escritas, backup/restore atomicos, .tmp fora da busca")
 PYEOF
+# Som oficial da logo (riff aprovado 2026-12-29): embutido
+# 22050 Hz, toca na logo, para antes da BGM, falha silenciosa.
+python3 -c "
+main=open('source/main.c').read(); som=open('source/logo_som.c').read(); dados=open('source/logo_som_data.h').read()
+assert 'logo_som_tocar();' in main and 'logo_som_parar();' in main
+assert main.index('logo_som_tocar();') < main.index('logo_som_parar();')
+assert 'LOGO_SOM_VOLUME 0.55f' in som and 'ndspExit();' in som
+assert 'dspfirm.cdc' in som and '22050 Hz' in dados
+efeito=open('source/logo_efeito.h').read()
+assert 'logo_efeito_escala' in main and 'logo_efeito_alfa' in main and 'logo_efeito_brilho' in main
+assert '0.958f' in efeito and 'escala > 1.0f ? 1.0f' in efeito
+print('  ok som/efeito da logo: riff, fade/zoom/brilho, parar antes da BGM')
+"
 echo "OK"
