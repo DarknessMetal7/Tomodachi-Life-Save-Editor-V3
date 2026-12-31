@@ -776,7 +776,7 @@ static void catCountLine(int cat, char *out, int outSz) {
  * interface e da BGM. A imagem 400x240 e o ULTIMO item do atlas
  * (gfx/sprites.t3s), pra nao deslocar os indices que ja existiam.
  * Fica ~2,4 s (144 quadros a 60 fps) na tela de cima inteira, sem
- * corte, com a tela de baixo preta; qualquer botao/toque pula.
+ * corte, com a tela de baixo preta; botao/toque nao pula.
  * Retorna 1 pra abrir o app e 0 se o aptMainLoop() pediu pra sair
  * (HOME/fechar durante a logo): nesse caso o main vai direto pra
  * limpeza e sai limpo, sem travar. Se a logo nao carregar
@@ -785,12 +785,40 @@ static void catCountLine(int cat, char *out, int outSz) {
  * (sem cortar) e leve pulso de brilho, junto do riff. */
 static int mostrarLogoTeam(void) {
     int quadro;
+    /* Etapa 1 da intro da desenvolvedora (2026-12-30): texto
+     * "Team Darkness Metal Apresenta" por 90 quadros (1,5 s),
+     * fade de entrada/saida, fundo preto (sem branco), ANTES
+     * da logo com o riff (etapa 2, logo abaixo). NAO pulavel:
+     * botao/toque e consumido e ignorado (nao vaza pra UI);
+     * so o HOME do sistema fecha: aptMainLoop falso devolve o
+     * retorno de saida e o main vai pra limpeza, sem UI/BGM. */
+    if (topTarget != NULL && botTarget != NULL) {
+        int qa;
+        for (qa = 0; qa < LOGO_APRESENTA_QUADROS; qa++) {
+            int alfa;
+            if (!aptMainLoop()) return 0; /* HOME */
+            hidScanInput();
+            (void)hidKeysDown(); /* consome: nao pula */
+            alfa = logo_apresenta_alfa(qa);
+            C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+            C2D_TargetClear(topTarget, C2D_Color32(0, 0, 0, 255));
+            C2D_SceneBegin(topTarget);
+            drawTextCenter("Team Darkness Metal", 200.0f, 96.0f, 0.70f, COL_WHITE);
+            drawTextCenter("Apresenta", 200.0f, 132.0f, 0.52f, COL_MAGENTA);
+            if (alfa > 0)
+                C2D_DrawRectSolid(0.0f, 0.0f, 0.99f, 400.0f, 240.0f,
+                                  C2D_Color32(0, 0, 0, (u8)alfa));
+            C2D_TargetClear(botTarget, C2D_Color32(0, 0, 0, 255));
+            C2D_SceneBegin(botTarget);
+            C3D_FrameEnd(0);
+        }
+    }
     if (logoOk == 0 || topTarget == NULL || botTarget == NULL) return 1;
     logo_som_tocar(); /* riff junto da logo, antes da UI/BGM */
     for (quadro = 0; quadro < 144; quadro++) {
         if (!aptMainLoop()) { logo_som_parar(); return 0; }
         hidScanInput();
-        if (hidKeysDown() != 0) break;
+        (void)hidKeysDown(); /* nao pulavel: consome o botao */
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
         C2D_TargetClear(topTarget, C2D_Color32(0, 0, 0, 255));
         C2D_SceneBegin(topTarget);
@@ -812,7 +840,7 @@ static int mostrarLogoTeam(void) {
         C2D_SceneBegin(botTarget);
         C3D_FrameEnd(0);
     }
-    logo_som_parar(); /* pular/fim corta o riff antes da BGM */
+    logo_som_parar(); /* fim/HOME corta o riff antes da BGM */
     return 1;
 }
 
